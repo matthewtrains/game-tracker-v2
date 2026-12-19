@@ -1,0 +1,245 @@
+"""Outside data sources: RAWG (metadata), HowLongToBeat (time to beat), Steam (base price).
+
+Every function here is defensive: network trouble or an unexpected response
+turns into a SourceError (or a "not found" result), never an unhandled crash.
+"""
+import concurrent.futures
+import difflib
+import os
+import re
+from urllib.parse import urlparse
+
+import requests
+
+UA = {"User-Agent": "game-tracker (self-hosted; +https://github.com/matthewtrains/game-tracker-v2)"}
+RAWG_BASE = "https://api.rawg.io/api"
+MAX_COVER_BYTES = 12 * 1024 * 1024
+
+
+class SourceError(Exception):
+    pass
+
+
+# ----------------------------------------------------------------- RAWG ----
+def _rawg_get(path, key, **params):
+    params["key"] = key
+    try:
+        r = requests.get(f"{RAWG_BASE}{path}", params=params, headers=UA, timeout=12)
+    except requests.RequestException as e:
+        raise SourceError(f"Could not reach RAWG ({e.__class__.__name__}).")
+    if r.status_code in (401, 403):
+        raise SourceError("RAWG rejected the API key. Check RAWG_API_KEY.")
+    if r.status_code == 404:
+        raise SourceError("RAWG has no game with that id.")
+    if r.status_code != 200:
+        raise SourceError(f"RAWG returned HTTP {r.status_code}.")
+    try:
+        return r.json()
+    except ValueError:
+        raise SourceError("RAWG returned an unreadable response.")
+
+
+def _names(items, key):
+    out = []
+    for it in items or []:
+        obj = (it or {}).get(key) if key else it
+        name = (obj or {}).get("name")
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+def _rawg_summary(g):
+    return {
+        "rawg_id": g.get("id"),
+        "rawg_slug": g.get("slug"),
+        "title": g.get("name") or "",
+        "release_date": g.get("released"),
+        "cover_url": g.get("background_image"),
+        "platforms": _names(g.get("platforms"), "platform"),
+        "genres": _names(g.get("genres"), None),
+        "metacritic": g.get("metacritic"),
+        "rawg_playtime": g.get("playtime") or None,
+    }
+
+
+def rawg_search(query, key):
+    data = _rawg_get("/games", key, search=query, page_size=12)
+    return [_rawg_summary(g) for g in data.get("results") or []]
+
+
+def rawg_details(rawg_id, key):
+    g = _rawg_get(f"/games/{int(rawg_id)}", key)
+    out = _rawg_summary(g)
+    desc = g.get("description_raw")
+    if not desc and g.get("description"):
+        desc = re.sub(r"<[^>]+>", "", g["description"].replace("<br />", "\n").replace("</p>", "\n\n"))
+    out["description"] = (desc or "").strip() or None
+    return out
+
+
+def _is_rawg_media(url):
+    try:
+        p = urlparse(url)
+    except ValueError:
+        return False
+    host = (p.hostname or "").lower()
+    return p.scheme == "https" and (host == "rawg.io" or host.endswith(".rawg.io"))
+
+
+def cache_cover(url, covers_dir, stem):
+    """Download a RAWG cover into covers_dir. Returns the file name or None.
+
+    Only https://*.rawg.io URLs are fetched, so this can't be pointed at
+    anything on the local network.
+    """
+    if not url or not _is_rawg_media(url):
+        return None
+    candidates = []
+    if "/media/" in url and "/media/resize/" not in url and "/media/crop/" not in url:
+        candidates.append(url.replace("/media/", "/media/resize/1280/-/", 1))  # smaller rendition
+    candidates.append(url)
+    exts = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}
+    for u in candidates:
+        try:
+            r = requests.get(u, headers=UA, timeout=20, stream=True)
+            ctype = r.headers.get("Content-Type", "").split(";")[0].strip().lower()
+            if r.status_code != 200 or ctype not in exts:
+                continue
+            data = b""
+            for chunk in r.iter_content(65536):
+                data += chunk
+                if len(data) > MAX_COVER_BYTES:
+                    data = None
+                    break
+            if not data:
+                continue
+            os.makedirs(covers_dir, exist_ok=True)
+            name = f"{stem}{exts[ctype]}"
+            tmp = os.path.join(covers_dir, name + ".part")
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, os.path.join(covers_dir, name))
+            return name
+        except (requests.RequestException, OSError):
+            continue
+    return None
+
+
+# ------------------------------------------------------- HowLongToBeat ----
+def _hltb_search(title):
+    from howlongtobeatpy import HowLongToBeat  # imported lazily: optional at runtime
+    return HowLongToBeat().search(title)
+
+
+def hltb_lookup(title, timeout=25):
+    """Returns {"status": "ok"|"not_found"|"error", ...}. Never raises."""
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    try:
+        results = pool.submit(_hltb_search, title).result(timeout=timeout)
+    except concurrent.futures.TimeoutError:
+        return {"status": "error", "message": "HowLongToBeat did not answer in time."}
+    except Exception as e:  # the library scrapes a website; anything can break
+        return {"status": "error", "message": f"HowLongToBeat lookup failed ({e.__class__.__name__})."}
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    if not results:
+        return {"status": "not_found", "message": "No match on HowLongToBeat."}
+    try:
+        best = max(results, key=lambda r: getattr(r, "similarity", 0) or 0)
+
+        def hours(v):
+            try:
+                v = float(v)
+            except (TypeError, ValueError):
+                return None
+            return round(v, 1) if v > 0 else None
+
+        out = {
+            "status": "ok",
+            "hltb_id": getattr(best, "game_id", None),
+            "hltb_name": getattr(best, "game_name", None),
+            "main": hours(getattr(best, "main_story", None)),
+            "extra": hours(getattr(best, "main_extra", None)),
+            "complete": hours(getattr(best, "completionist", None)),
+        }
+    except Exception as e:
+        return {"status": "error", "message": f"Unexpected HowLongToBeat data ({e.__class__.__name__})."}
+    if not (out["main"] or out["extra"] or out["complete"]):
+        return {"status": "not_found", "message": "HowLongToBeat has no times for this game yet."}
+    return out
+
+
+# ---------------------------------------------------------------- Steam ----
+_EDITION_WORDS = ("deluxe", "ultimate", "gold", "premium", "collector", "bundle", "soundtrack",
+                  "season pass", "upgrade", "dlc", "pack", "expansion", "demo", "artbook", "complete")
+
+
+def _norm(s):
+    s = (s or "").lower().replace("&", " and ")
+    s = re.sub(r"[™®©]", "", s)
+    return re.sub(r"[^a-z0-9]+", " ", s).strip()
+
+
+def _steam_score(query, name):
+    q, n = _norm(query), _norm(name)
+    if not q or not n:
+        return 0.0
+    score = 1.0 if q == n else difflib.SequenceMatcher(None, q, n).ratio() * 0.95
+    for w in _EDITION_WORDS:
+        if w in n and w not in q:      # prefer the plain base game
+            score -= 0.25
+            break
+    return score
+
+
+def steam_base_price(title, country="US"):
+    """Look up the regular (non-sale) list price of the base game on Steam.
+
+    Returns a dict with found=True/False. Raises SourceError on network trouble.
+    """
+    country = (country or "US").upper()
+    try:
+        r = requests.get("https://store.steampowered.com/api/storesearch/",
+                         params={"term": title, "l": "english", "cc": country}, headers=UA, timeout=12)
+        r.raise_for_status()
+        items = (r.json() or {}).get("items") or []
+    except (requests.RequestException, ValueError) as e:
+        raise SourceError(f"Could not reach the Steam store ({e.__class__.__name__}).")
+
+    ranked = sorted(((_steam_score(title, it.get("name")), it) for it in items if it.get("type") == "app"),
+                    key=lambda t: t[0], reverse=True)
+    if not ranked or ranked[0][0] < 0.6:
+        return {"found": False,
+                "message": "No matching game on Steam. This lookup only works for games sold on Steam (PC)."}
+    item = ranked[0][1]
+    appid = item.get("id")
+    out = {"found": True, "appid": appid, "name": item.get("name"),
+           "url": f"https://store.steampowered.com/app/{appid}/", "country": country}
+
+    price = item.get("price") or {}
+    initial, final, currency, is_free = price.get("initial"), price.get("final"), price.get("currency"), False
+    try:  # appdetails is the authoritative source for the list price
+        d = requests.get("https://store.steampowered.com/api/appdetails",
+                         params={"appids": appid, "cc": country, "filters": "basic,price_overview"},
+                         headers=UA, timeout=12).json()
+        data = (d.get(str(appid)) or {}).get("data") or {}
+        if isinstance(data, dict):
+            is_free = bool(data.get("is_free"))
+            po = data.get("price_overview") or {}
+            if po.get("initial") is not None:
+                initial, final, currency = po["initial"], po.get("final"), po.get("currency")
+    except (requests.RequestException, ValueError, AttributeError):
+        pass  # fall back to the search result's price
+
+    if is_free and not initial:
+        out.update(price=0.0, currency=currency or "USD", free=True)
+        return out
+    if initial is None:
+        out.update(found=False, message=f"“{item.get('name')}” is on Steam but has no price yet "
+                                        "(unreleased, delisted, or not sold in this region).")
+        return out
+    out.update(price=round(initial / 100, 2), currency=currency or "USD")
+    if final is not None and final < initial:
+        out["sale_price"] = round(final / 100, 2)
+    return out

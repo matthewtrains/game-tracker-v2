@@ -1,0 +1,25 @@
+# Game Tracker
+#
+# Volumes are written as  HOST_PATH:CONTAINER_PATH
+#   left  = a folder on your server (change this to your own dataset/folder)
+#   right = /data inside the container (do not change)
+#
+# Secrets: put RAWG_API_KEY in a .env file next to this file (see .env.example),
+# or type it into the TrueNAS app form. Never commit it.
+
+services:
+  game-tracker:
+    image: ghcr.io/matthewtrains/game-tracker-v2:latest
+    container_name: game-tracker
+    restart: unless-stopped
+    ports:
+      - "8080:8080"          # host port : container port
+    environment:
+      # Free key from https://rawg.io/apidocs. Empty = search is off, manual adding still works.
+      RAWG_API_KEY: ${RAWG_API_KEY:-}
+      # "true" shows five fictional games from a throwaway database. Your real data is never touched.
+      DEMO_MODE: ${DEMO_MODE:-false}
+      # Used for "today", the 30-day window and the monthly chart.
+      TZ: ${TZ:-America/New_York}
+    volumes:
+      - /mnt/tank/apps/game-tracker:/data

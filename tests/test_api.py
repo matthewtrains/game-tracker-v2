@@ -1,0 +1,546 @@
+"""Endpoint tests. Outside services (RAWG, HowLongToBeat, Steam, GitHub) are faked here."""
+import os
+import sqlite3
+from datetime import date, timedelta
+
+import pytest
+
+from gametracker import db as dbm
+from gametracker import sources, version
+
+
+def add(client, **fields):
+    fields.setdefault("title", "Test Game")
+    r = client.post("/api/games", json=fields)
+    assert r.status_code == 201, r.json
+    return r.json["game"]
+
+
+# ------------------------------------------------------------ basics ----
+def test_health_config_index_static(client):
+    assert client.get("/api/health").json["status"] == "ok"
+    cfg = client.get("/api/config").json
+    assert cfg["rawg_enabled"] is False and cfg["demo_mode"] is False
+    assert cfg["lists"] == ["playing", "backlog", "preorder", "wishlist", "completed"]
+    assert b"Game Tracker" in client.get("/").data
+    for path in ("/static/app.js", "/static/style.css", "/static/placeholder.svg", "/static/favicon.svg"):
+        assert client.get(path).status_code == 200
+    assert client.get("/api/nope").status_code == 404
+    assert client.get("/api/nope").json["error"]
+
+
+def test_manual_add_without_key_uses_placeholder(client):
+    r = client.get("/api/search?q=zelda")
+    assert r.status_code == 503 and r.json["code"] == "no_key" and "RAWG_API_KEY" in r.json["error"]
+    assert client.post("/api/games", json={"rawg_id": 5}).status_code == 503
+    g = add(client, title="  My Manual Game  ", list="wishlist")
+    assert g["title"] == "My Manual Game" and g["list"] == "wishlist"
+    assert g["cover_url"] == "/static/placeholder.svg"
+    assert g["time_to_beat"]["source"] is None
+
+
+def test_validation_errors(client):
+    assert client.post("/api/games", json={"title": "   "}).status_code == 400
+    assert client.post("/api/games", json={"title": "x", "list": "nope"}).status_code == 400
+    assert client.post("/api/games", data="not json", content_type="text/plain").status_code == 400
+    g = add(client)
+    for bad in ({"price_paid": "abc"}, {"price_paid": -1}, {"release_date": "31/01/2026"}, {"release_date": "2026-02-31"},
+                {"metacritic": 101}, {"event_id": 999}, {"title": ""}, {"list": "x"}):
+        r = client.patch(f"/api/games/{g['id']}", json=bad)
+        assert r.status_code == 400 and r.json["error"], bad
+    assert client.get("/api/games/999").status_code == 404
+    assert client.patch("/api/games/999", json={}).status_code == 404
+    assert client.delete("/api/games/999").status_code == 404
+    assert client.post("/api/games/999/move", json={"list": "playing"}).status_code == 404
+
+
+def test_edit_all_fields_and_priority(client):
+    g = add(client)
+    r = client.patch(f"/api/games/{g['id']}", json={
+        "title": "Renamed", "priority": True, "release_date": "2027-03-04", "platform": "PC", "edition": "Steelbook",
+        "price_paid": "59.99", "base_price": 69.99, "metacritic": "91", "platforms": "PC, PlayStation 5, PC",
+        "genres": ["RPG", "Action"], "description": "Desc", "notes": "Note", "steam_appid": 123})
+    g = r.json["game"]
+    assert g["title"] == "Renamed" and g["priority"] is True and g["release_date"] == "2027-03-04"
+    assert g["platform"] == "PC" and g["edition"] == "Steelbook" and g["price_paid"] == 59.99 and g["base_price"] == 69.99
+    assert g["metacritic"] == 91 and g["platforms"] == ["PC", "PlayStation 5"] and g["genres"] == ["RPG", "Action"]
+    assert g["description"] == "Desc" and g["notes"] == "Note" and g["steam_appid"] == 123
+    g = client.patch(f"/api/games/{g['id']}", json={"price_paid": None, "notes": "", "priority": False}).json["game"]
+    assert g["price_paid"] is None and g["notes"] is None and g["priority"] is False
+    assert g["base_price"] == 69.99          # untouched fields are kept
+
+
+def test_move_between_lists(client):
+    g = add(client, list="preorder")
+    for target in ("backlog", "playing", "completed", "playing", "wishlist"):
+        moved = client.post(f"/api/games/{g['id']}/move", json={"list": target}).json["game"]
+        assert moved["list"] == target
+        if target == "completed":
+            assert moved["completed_at"] == date.today().isoformat()
+    assert client.post(f"/api/games/{g['id']}/move", json={"list": "bogus"}).status_code == 400
+
+
+def test_delete_removes_sessions(client):
+    g = add(client)
+    client.post(f"/api/games/{g['id']}/sessions", json={"hours": 1})
+    assert client.delete(f"/api/games/{g['id']}").json["deleted"] == g["id"]
+    assert client.get("/api/games").json["games"] == []
+    assert client.get("/api/stats").json["playtime"]["total_minutes"] == 0
+
+
+# ------------------------------------------------------------ events ----
+def test_events_and_wishlist_grouping(client):
+    assert client.post("/api/events", json={"name": ""}).status_code == 400
+    ev = client.post("/api/events", json={"name": "Summer Game Fest", "date": "2027-06-05", "notes": "n"}).json["event"]
+    later = client.post("/api/events", json={"name": "Later"}).json["event"]
+    assert [e["name"] for e in client.get("/api/events").json["events"]] == ["Summer Game Fest", "Later"]
+    g = add(client, list="wishlist", event_id=ev["id"])
+    assert g["event_id"] == ev["id"]
+    ev2 = client.patch(f"/api/events/{ev['id']}", json={"name": "SGF", "date": None}).json["event"]
+    assert ev2["name"] == "SGF" and ev2["date"] is None and ev2["notes"] == "n"
+    assert client.patch(f"/api/events/{ev['id']}", json={"date": "junk"}).status_code == 400
+    assert client.patch("/api/events/999", json={"name": "x"}).status_code == 404
+    client.patch(f"/api/games/{g['id']}", json={"event_id": later["id"]})
+    assert client.delete(f"/api/events/{later['id']}").status_code == 200
+    assert client.get(f"/api/games/{g['id']}").json["game"]["event_id"] is None   # game kept, ungrouped
+    assert client.delete(f"/api/events/{later['id']}").status_code == 404
+
+
+# ---------------------------------------------------------- sessions ----
+def test_sessions(client):
+    g = add(client)
+    gid = g["id"]
+    assert client.post(f"/api/games/{gid}/sessions", json={"hours": 0, "minutes": 0}).status_code == 400
+    assert client.post(f"/api/games/{gid}/sessions", json={"hours": 25}).status_code == 400
+    assert client.post(f"/api/games/{gid}/sessions", json={"hours": "x"}).status_code == 400
+    assert client.post(f"/api/games/{gid}/sessions", json={"hours": 1, "date": "nope"}).status_code == 400
+    assert client.post("/api/games/999/sessions", json={"hours": 1}).status_code == 404
+    s1 = client.post(f"/api/games/{gid}/sessions", json={"date": "2026-01-02", "hours": 1, "minutes": 30, "note": "hi"}).json["session"]
+    assert s1["minutes"] == 90 and s1["note"] == "hi" and s1["date"] == "2026-01-02"
+    s2 = client.post(f"/api/games/{gid}/sessions", json={"minutes": 45}).json["session"]
+    assert s2["date"] == date.today().isoformat()
+    listing = client.get(f"/api/games/{gid}/sessions").json
+    assert listing["total_minutes"] == 135 and len(listing["sessions"]) == 2
+    detail = client.get(f"/api/games/{gid}").json
+    assert detail["game"]["played_minutes"] == 135 and len(detail["sessions"]) == 2
+    assert client.delete(f"/api/sessions/{s1['id']}").status_code == 200
+    assert client.delete(f"/api/sessions/{s1['id']}").status_code == 404
+    assert client.get(f"/api/games/{gid}").json["game"]["played_minutes"] == 45
+
+
+# -------------------------------------------------------------- RAWG ----
+RAWG_GAME = {
+    "id": 3498, "slug": "test-quest", "name": "Test Quest", "released": "2020-05-06",
+    "background_image": "https://media.rawg.io/media/games/abc/cover.jpg", "metacritic": 87, "playtime": 21,
+    "platforms": [{"platform": {"name": "PC"}}, {"platform": {"name": "PlayStation 5"}}],
+    "genres": [{"name": "Action"}, {"name": "RPG"}], "description_raw": "A full description.",
+}
+
+
+class FakeResp:
+    def __init__(self, status=200, payload=None, content=b"", ctype="application/json"):
+        self.status_code, self._payload, self._content = status, payload, content
+        self.headers = {"Content-Type": ctype}
+
+    def json(self):
+        if self._payload is None:
+            raise ValueError("no json")
+        return self._payload
+
+    def iter_content(self, _n):
+        yield self._content
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import requests
+            raise requests.HTTPError(str(self.status_code))
+
+
+def test_rawg_search_add_and_cover_cache(make_app, monkeypatch):
+    app = make_app(RAWG_API_KEY="secret-key")
+    client = app.test_client()
+    calls = []
+
+    def fake_get(url, params=None, **kw):
+        calls.append((url, params))
+        if url.endswith("/games"):
+            assert params["key"] == "secret-key" and params["search"] == "test"
+            return FakeResp(payload={"results": [RAWG_GAME]})
+        if url.endswith("/games/3498"):
+            return FakeResp(payload=RAWG_GAME)
+        if url.startswith("https://media.rawg.io/"):
+            return FakeResp(content=b"\xff\xd8\xffJPEGDATA", ctype="image/jpeg")
+        raise AssertionError(url)
+
+    monkeypatch.setattr(sources.requests, "get", fake_get)
+    assert client.get("/api/config").json["rawg_enabled"] is True
+    res = client.get("/api/search?q=test").json["results"]
+    assert res[0]["title"] == "Test Quest" and res[0]["platforms"] == ["PC", "PlayStation 5"] and res[0]["metacritic"] == 87
+    assert client.get("/api/search?q=t").json["results"] == []
+
+    out = client.post("/api/games", json={"rawg_id": 3498, "list": "backlog"}).json
+    g = out["game"]
+    assert g["title"] == "Test Quest" and g["release_date"] == "2020-05-06" and g["genres"] == ["Action", "RPG"]
+    assert g["description"] == "A full description." and g["metacritic"] == 87
+    assert g["cover_url"] == "/covers/rawg-3498.jpg"
+    assert os.path.exists(os.path.join(app.config["COVERS_DIR"], "rawg-3498.jpg"))   # cached on disk
+    cover = client.get(g["cover_url"])
+    assert cover.status_code == 200 and cover.data.startswith(b"\xff\xd8") and cover.mimetype == "image/jpeg"
+    # HowLongToBeat unknown -> falls back to RAWG's average playtime
+    assert g["time_to_beat"] == {"source": "rawg", "main": 21, "extra": None, "complete": None, "status": None, "checked_at": None}
+    # the secret never appears in anything sent to the browser
+    assert b"secret-key" not in client.get("/api/games").data + client.get("/api/config").data
+    # deleting removes the cached cover
+    client.delete(f"/api/games/{g['id']}")
+    assert not os.path.exists(os.path.join(app.config["COVERS_DIR"], "rawg-3498.jpg"))
+
+
+def test_rawg_failures_are_clean(make_app, monkeypatch):
+    client = make_app(RAWG_API_KEY="bad").test_client()
+    monkeypatch.setattr(sources.requests, "get", lambda *a, **k: FakeResp(status=401, payload={"error": "x"}))
+    r = client.get("/api/search?q=test")
+    assert r.status_code == 502 and "key" in r.json["error"].lower()
+    assert client.post("/api/games", json={"rawg_id": 1}).status_code == 502
+
+    def boom(*a, **k):
+        import requests
+        raise requests.ConnectionError("down")
+    monkeypatch.setattr(sources.requests, "get", boom)
+    assert client.get("/api/search?q=test").status_code == 502
+
+
+def test_cover_only_fetched_from_rawg(tmp_path, monkeypatch):
+    monkeypatch.setattr(sources.requests, "get", lambda *a, **k: pytest.fail("must not fetch"))
+    for url in ("http://media.rawg.io/x.jpg", "https://evil.example/x.jpg", "https://rawg.io.evil.example/x.jpg",
+                "http://192.168.1.1/admin", "file:///etc/passwd", None):
+        assert sources.cache_cover(url, str(tmp_path), "x") is None
+
+
+def test_cover_path_traversal_blocked(client):
+    assert client.get("/covers/..%2Fgametracker.db").status_code == 404
+    assert client.get("/covers/../gametracker.db").status_code == 404
+
+
+# ------------------------------------------------------ time to beat ----
+class Hit:
+    def __init__(self, name, main, extra, comp, sim, gid=42):
+        self.game_name, self.main_story, self.main_extra, self.completionist = name, main, extra, comp
+        self.similarity, self.game_id = sim, gid
+
+
+def test_time_to_beat_cache_refresh_and_fallbacks(client, monkeypatch):
+    g = add(client, title="Hades")
+    gid = g["id"]
+    calls = []
+
+    def fake(title):
+        calls.append(title)
+        return [Hit("Shades", 1, 1, 1, 0.4), Hit("Hades", 23.62, 48.71, 95.27, 1.0, 62941)]
+    monkeypatch.setattr(sources, "_hltb_search", fake)
+
+    r = client.post(f"/api/games/{gid}/timetobeat", json={}).json
+    t = r["time_to_beat"]
+    assert (t["source"], t["main"], t["extra"], t["complete"], t["hltb_id"]) == ("hltb", 23.6, 48.7, 95.3, 62941)
+    client.post(f"/api/games/{gid}/timetobeat", json={})
+    assert calls == ["Hades"]                                  # second call served from the cache
+    client.post(f"/api/games/{gid}/timetobeat", json={"refresh": True})
+    assert len(calls) == 2                                     # Refresh asks again
+
+    # HowLongToBeat breaks -> cached values are kept and a message is returned
+    def broken(title):
+        raise RuntimeError("site changed")
+    monkeypatch.setattr(sources, "_hltb_search", broken)
+    r = client.post(f"/api/games/{gid}/timetobeat", json={"refresh": True})
+    assert r.status_code == 200 and r.json["time_to_beat"]["main"] == 23.6 and "failed" in r.json["message"]
+
+    # no match + no RAWG playtime -> empty, remembered so it isn't re-fetched on every open
+    monkeypatch.setattr(sources, "_hltb_search", lambda title: [])
+    g2 = add(client, title="Unknown Thing")
+    r = client.post(f"/api/games/{g2['id']}/timetobeat", json={}).json
+    assert r["time_to_beat"]["source"] is None and r["time_to_beat"]["status"] == "not_found" and r["message"]
+
+
+def test_hltb_timeout_is_graceful(monkeypatch):
+    import time
+    monkeypatch.setattr(sources, "_hltb_search", lambda title: time.sleep(3))
+    out = sources.hltb_lookup("x", timeout=0.2)
+    assert out["status"] == "error" and "time" in out["message"]
+
+
+# ------------------------------------------------------------- Steam ----
+def steam_fake(items, details=None):
+    def fake_get(url, params=None, **kw):
+        if "storesearch" in url:
+            return FakeResp(payload={"total": len(items), "items": items})
+        if "appdetails" in url:
+            return FakeResp(payload=details or {})
+        raise AssertionError(url)
+    return fake_get
+
+
+def test_base_price_prefers_base_game_and_list_price(client, monkeypatch):
+    g = add(client, title="Hades")
+    items = [
+        {"type": "app", "name": "Hades II", "id": 2, "price": {"currency": "USD", "initial": 2999, "final": 2999}},
+        {"type": "app", "name": "Hades - Deluxe Edition", "id": 3, "price": {"currency": "USD", "initial": 3999, "final": 3999}},
+        {"type": "sub", "name": "Hades", "id": 4, "price": {"currency": "USD", "initial": 9999, "final": 9999}},
+        {"type": "app", "name": "Hades", "id": 1145360, "price": {"currency": "USD", "initial": 2499, "final": 624}},
+    ]
+    details = {"1145360": {"success": True, "data": {"is_free": False,
+               "price_overview": {"currency": "USD", "initial": 2499, "final": 624}}}}
+    monkeypatch.setattr(sources.requests, "get", steam_fake(items, details))
+    r = client.get(f"/api/games/{g['id']}/base-price").json
+    assert r["found"] and r["appid"] == 1145360 and r["price"] == 24.99 and r["sale_price"] == 6.24
+    assert "Steam" in r["note"]
+    # the lookup must not save anything
+    saved = client.get(f"/api/games/{g['id']}").json["game"]
+    assert saved["price_paid"] is None and saved["base_price"] is None and saved["steam_appid"] is None
+
+
+def test_base_price_not_on_steam_free_and_errors(client, monkeypatch):
+    g = add(client, title="Some Console Exclusive")
+    monkeypatch.setattr(sources.requests, "get", steam_fake([{"type": "app", "name": "Totally Different", "id": 9, "price": {"initial": 100, "final": 100}}]))
+    r = client.get(f"/api/games/{g['id']}/base-price").json
+    assert r["found"] is False and "Steam" in r["message"]
+
+    monkeypatch.setattr(sources.requests, "get", steam_fake(
+        [{"type": "app", "name": "Free Thing", "id": 7}], {"7": {"success": True, "data": {"is_free": True}}}))
+    r = client.get(f"/api/games/{g['id']}/base-price?title=Free%20Thing").json
+    assert r["found"] and r["price"] == 0 and r["free"] is True
+
+    monkeypatch.setattr(sources.requests, "get", steam_fake([{"type": "app", "name": "Free Thing", "id": 7}], {"7": {"success": False}}))
+    r = client.get(f"/api/games/{g['id']}/base-price?title=Free%20Thing").json
+    assert r["found"] is False and "no price" in r["message"]
+
+    monkeypatch.setattr(sources.requests, "get", lambda *a, **k: FakeResp(status=500))
+    r = client.get(f"/api/games/{g['id']}/base-price")
+    assert r.status_code == 502 and r.json["code"] == "steam_error"
+
+
+# ------------------------------------------------------------- stats ----
+def test_stats_numbers(client, monkeypatch):
+    today = date.today()
+    a = add(client, title="A", list="playing", price_paid=30, base_price=60, platform="PC", genres=["RPG"])
+    b = add(client, title="B", list="backlog", price_paid=10, base_price=20, platforms=["PC", "Switch"], genres=["RPG", "Puzzle"])
+    add(client, title="C", list="completed", platform="Switch")            # no price: excluded from averages
+    add(client, title="D", list="preorder", price_paid=79.99, base_price=69.99)
+    add(client, title="E", list="wishlist", price_paid=5)                  # wishlist never counts as spent
+    add(client, title="F", list="backlog")                                 # no estimate
+    monkeypatch.setattr(sources, "_hltb_search", lambda t: [Hit(t, 10, 15, 20, 1.0)])
+    client.post(f"/api/games/{a['id']}/timetobeat", json={})
+    client.post(f"/api/games/{b['id']}/timetobeat", json={})
+    client.post(f"/api/games/{a['id']}/sessions", json={"date": today.isoformat(), "hours": 2})
+    client.post(f"/api/games/{a['id']}/sessions", json={"date": (today - timedelta(days=29)).isoformat(), "hours": 1})
+    client.post(f"/api/games/{a['id']}/sessions", json={"date": (today - timedelta(days=30)).isoformat(), "hours": 3})
+    client.post(f"/api/games/{b['id']}/sessions", json={"date": (today - timedelta(days=400)).isoformat(), "minutes": 30})
+
+    s = client.get("/api/stats").json
+    assert s["counts"] == {"playing": 1, "backlog": 2, "preorder": 1, "wishlist": 1, "completed": 1}
+    assert s["total_games"] == 6
+    m = s["money"]
+    assert m["spent_owned"] == 40 and m["average_paid"] == 20 and m["savings_vs_base"] == 40
+    assert m["owned_games"] == 4 and m["owned_games_with_price"] == 2 and m["preorders_committed"] == 79.99
+    p = s["playtime"]
+    assert p["total_minutes"] == 390 and p["last_30_days_minutes"] == 180
+    assert len(p["monthly"]) == 6 and p["monthly"][-1]["month"] == today.strftime("%Y-%m")
+    assert [x["month"] for x in p["monthly"]] == sorted(x["month"] for x in p["monthly"])
+    assert sum(x["minutes"] for x in p["monthly"]) == 360                  # the 400-day-old session is outside the window
+    assert s["backlog"]["backlog"] == {"hours": 9.5, "games": 2, "games_without_estimate": 1}
+    assert s["backlog"]["playing"]["hours"] == 4.0
+    assert {"name": "PC", "count": 2} in s["top_platforms"] and {"name": "Switch", "count": 2} in s["top_platforms"]
+    assert s["top_genres"][0] == {"name": "RPG", "count": 2}
+    top = s["most_played"][0]
+    assert top["title"] == "A" and top["minutes"] == 360 and top["cost_per_hour"] == 5.0
+    assert s["most_played"][1]["cost_per_hour"] == 20.0
+
+
+def test_stats_empty(client):
+    s = client.get("/api/stats").json
+    assert s["total_games"] == 0 and s["money"]["average_paid"] is None and s["money"]["savings_vs_base"] is None
+    assert s["most_played"] == [] and len(s["playtime"]["monthly"]) == 6
+
+
+# ----------------------------------------------------------- version ----
+def test_version_dev_build_never_checks(client, monkeypatch):
+    monkeypatch.delenv("APP_COMMIT", raising=False)
+    monkeypatch.setattr(version.requests, "get", lambda *a, **k: pytest.fail("no network for dev builds"))
+    v = client.get("/api/version").json
+    assert v["commit"] == "dev" and v["update_available"] is False and v["check"] == "skipped"
+
+
+def test_version_update_badge_and_hourly_cache(client, monkeypatch):
+    monkeypatch.setenv("APP_COMMIT", "a" * 40)
+    monkeypatch.setenv("APP_BUILD_DATE", "2026-12-01T10:00:00Z")
+    monkeypatch.setenv("GITHUB_REPO", "someone/game-tracker")
+    monkeypatch.setitem(version._cache, "data", None)
+    monkeypatch.setitem(version._cache, "at", 0.0)
+    calls, latest = [], {"sha": "b" * 40}
+
+    def fake_get(url, **kw):
+        calls.append(url)
+        assert "someone/game-tracker/actions/workflows/publish.yml/runs" in url
+        return FakeResp(payload={"workflow_runs": [{"head_sha": latest["sha"], "updated_at": "2026-12-10T00:00:00Z"}]})
+    monkeypatch.setattr(version.requests, "get", fake_get)
+
+    v = client.get("/api/version").json
+    assert v["short"] == "aaaaaaa" and v["build_date"] == "2026-12-01T10:00:00Z"
+    assert v["update_available"] is True and v["latest_commit"] == "b" * 40
+    client.get("/api/version"); client.get("/api/version")
+    assert len(calls) == 1                                     # cached
+    monkeypatch.setitem(version._cache, "at", version.time.time() - 3601)
+    latest["sha"] = "a" * 40
+    v = client.get("/api/version").json
+    assert len(calls) == 2 and v["update_available"] is False and v["check"] == "ok"
+
+    # GitHub unreachable -> no badge, no crash
+    monkeypatch.setitem(version._cache, "at", 0.0)
+    monkeypatch.setattr(version.requests, "get", lambda *a, **k: FakeResp(status=403))
+    v = client.get("/api/version").json
+    assert v["update_available"] is False and v["check"] == "failed"
+    monkeypatch.setenv("UPDATE_CHECK", "false")
+    assert client.get("/api/version").json["check"] == "skipped"
+
+
+# --------------------------------------------------------- migration ----
+def test_upgrade_from_old_schema_keeps_data(tmp_path, make_app):
+    """Simulate a database created by a much older version with fewer columns."""
+    data = tmp_path / "data"
+    data.mkdir()
+    path = str(data / "gametracker.db")
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE games (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, list TEXT NOT NULL DEFAULT 'backlog', notes TEXT)")
+    conn.execute("INSERT INTO games (title, list, notes) VALUES ('Old Faithful', 'playing', 'keep me')")
+    conn.execute("CREATE TABLE legacy_extra (x TEXT)")
+    conn.execute("INSERT INTO legacy_extra VALUES ('untouched')")
+    conn.commit(); conn.close()
+
+    client = make_app().test_client()
+    games = client.get("/api/games").json["games"]
+    assert len(games) == 1 and games[0]["title"] == "Old Faithful" and games[0]["notes"] == "keep me"
+    assert games[0]["priority"] is False and games[0]["price_paid"] is None and games[0]["platforms"] == []
+    # new features work on the upgraded database
+    gid = games[0]["id"]
+    assert client.post(f"/api/games/{gid}/sessions", json={"hours": 1}).status_code == 201
+    assert client.patch(f"/api/games/{gid}", json={"price_paid": 9.5, "priority": True}).json["game"]["price_paid"] == 9.5
+    assert client.get("/api/stats").status_code == 200
+    # a safety copy was made and unknown tables were left alone
+    assert [f for f in os.listdir(data) if f.endswith(".bak")]
+    conn = sqlite3.connect(path)
+    assert conn.execute("SELECT x FROM legacy_extra").fetchone()[0] == "untouched"
+    conn.close()
+
+
+def test_new_column_is_added_and_migration_is_idempotent(tmp_path):
+    path = str(tmp_path / "x.db")
+    assert dbm.migrate(path)                       # fresh create
+    conn = sqlite3.connect(path)
+    conn.execute("INSERT INTO games (title) VALUES ('Keep')"); conn.commit(); conn.close()
+    assert dbm.migrate(path) == []                 # nothing to do
+    future = {k: list(v) for k, v in dbm.SCHEMA.items()}
+    future["games"].append(("future_field", "TEXT DEFAULT 'n/a'"))
+    future["tags"] = [("id", "INTEGER PRIMARY KEY AUTOINCREMENT"), ("name", "TEXT")]
+    assert dbm.migrate(path, future) == ["add column games.future_field", "create table tags"]
+    assert dbm.migrate(path, future) == []
+    conn = sqlite3.connect(path)
+    assert conn.execute("SELECT title, future_field FROM games").fetchall() == [("Keep", "n/a")]
+    conn.close()
+    assert dbm.migrate(path) == []                 # an older image opening a newer database is harmless
+
+
+# --------------------------------------------------------- demo mode ----
+def test_demo_mode_never_touches_real_data(tmp_path, make_app):
+    real = make_app().test_client()
+    add(real, title="My Real Game", list="playing")
+    data = tmp_path / "data"
+
+    def snapshot():
+        out = {}
+        for root, _dirs, files in os.walk(data):
+            for f in files:
+                p = os.path.join(root, f)
+                out[p] = (os.path.getsize(p), os.path.getmtime(p), open(p, "rb").read())
+        return out
+    before = snapshot()
+
+    demo_app = make_app(DEMO_MODE=True)
+    demo = demo_app.test_client()
+    assert not os.path.realpath(demo_app.config["DB_PATH"]).startswith(os.path.realpath(str(data)))
+    assert demo.get("/api/config").json["demo_mode"] is True
+    games = demo.get("/api/games").json["games"]
+    assert len(games) == 5 and "My Real Game" not in [g["title"] for g in games]
+    assert sorted(g["list"] for g in games) == ["backlog", "completed", "playing", "preorder", "wishlist"]
+    for g in games:
+        cover = demo.get(g["cover_url"])
+        assert cover.status_code == 200 and cover.mimetype == "image/svg+xml" and cover.data.startswith(b"<svg")
+    assert len({g["cover_url"] for g in games}) == 5
+    events = demo.get("/api/events").json["events"]
+    assert len(events) == 1 and [g for g in games if g["list"] == "wishlist"][0]["event_id"] == events[0]["id"]
+    stats = demo.get("/api/stats").json
+    assert stats["playtime"]["total_minutes"] > 0 and stats["money"]["spent_owned"] > 0
+    # write a lot in demo mode
+    add(demo, title="Scratch")
+    demo.delete(f"/api/games/{games[0]['id']}")
+    demo.post(f"/api/games/{games[1]['id']}/sessions", json={"hours": 2})
+    assert snapshot() == before                      # the real data folder is byte-for-byte unchanged
+
+    # demo data is thrown away on restart, real data is still there
+    assert len(make_app(DEMO_MODE=True).test_client().get("/api/games").json["games"]) == 5
+    assert [g["title"] for g in make_app().test_client().get("/api/games").json["games"]] == ["My Real Game"]
+
+
+def test_demo_dir_inside_data_dir_is_refused(tmp_path, monkeypatch, make_app):
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "keep.txt").write_text("precious")
+    monkeypatch.setenv("DEMO_DIR", str(data))        # a dangerous misconfiguration
+    app = make_app(DEMO_MODE=True)
+    assert (data / "keep.txt").read_text() == "precious"
+    assert not os.path.realpath(app.config["DB_PATH"]).startswith(os.path.realpath(str(data)))
+
+
+def test_import_from_first_version_database(tmp_path, make_app):
+    """A games.db with the first app's exact layout is imported once, read-only."""
+    data = tmp_path / "data"
+    (data / "covers").mkdir(parents=True)
+    legacy = str(data / "games.db")
+    conn = sqlite3.connect(legacy)
+    conn.executescript("""
+        CREATE TABLE games(id INTEGER PRIMARY KEY AUTOINCREMENT, rawg_id INTEGER UNIQUE, title TEXT NOT NULL, cover TEXT,
+            released TEXT, platforms TEXT, genres TEXT, metacritic INTEGER, description TEXT,
+            status TEXT NOT NULL DEFAULT 'backlog', platform TEXT, preorder_date TEXT, price REAL, edition TEXT,
+            priority INTEGER DEFAULT 0, notes TEXT, added_at TEXT, started_at TEXT, completed_at TEXT,
+            event_id INTEGER, hltb_id INTEGER, hltb_name TEXT, hltb_main REAL, hltb_extra REAL, hltb_completionist REAL,
+            hltb_checked TEXT, rawg_playtime REAL, base_price REAL, base_price_checked TEXT);
+        CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, event_date TEXT, notes TEXT);
+        CREATE TABLE sessions(id INTEGER PRIMARY KEY AUTOINCREMENT, game_id INTEGER NOT NULL, played_on TEXT,
+            minutes INTEGER NOT NULL, note TEXT);
+        INSERT INTO events (id, name, event_date, notes) VALUES (3, 'Summer Game Fest', '2027-06-05', 'n');
+        INSERT INTO games (id, rawg_id, title, cover, released, platforms, genres, metacritic, description, status,
+            platform, price, edition, priority, notes, added_at, hltb_id, hltb_main, hltb_extra, hltb_completionist,
+            hltb_checked, base_price)
+          VALUES (7, 3498, 'Old Game', '/covers/abc.jpg', '2020-01-02', 'PC, PlayStation 5', 'Action, RPG', 90, 'd',
+            'playing', 'PC', 20, 'Steelbook', 1, 'my notes', '2026-12-01T10:00:00', 5, 10, 20, 30, '2026-12-02', 60);
+        INSERT INTO games (id, title, status, preorder_date, released, event_id, cover)
+          VALUES (9, 'Wish', 'wishlist', NULL, '', 3, 'https://example.com/x.jpg');
+        INSERT INTO sessions (game_id, played_on, minutes, note) VALUES (7, '2026-12-03', 90, 's');
+    """)
+    conn.commit(); conn.close()
+    before = open(legacy, "rb").read()
+
+    client = make_app().test_client()
+    games = {g["title"]: g for g in client.get("/api/games").json["games"]}
+    old = games["Old Game"]
+    assert old["id"] == 7 and old["list"] == "playing" and old["priority"] is True and old["notes"] == "my notes"
+    assert old["cover_url"] == "/covers/abc.jpg" and old["release_date"] == "2020-01-02"
+    assert old["platforms"] == ["PC", "PlayStation 5"] and old["genres"] == ["Action", "RPG"]
+    assert old["price_paid"] == 20 and old["base_price"] == 60 and old["edition"] == "Steelbook"
+    assert old["played_minutes"] == 90
+    t = old["time_to_beat"]
+    assert (t["source"], t["main"], t["extra"], t["complete"]) == ("hltb", 10, 20, 30)
+    assert games["Wish"]["event_id"] == 3 and games["Wish"]["cover_url"] == "/static/placeholder.svg"
+    assert client.get("/api/events").json["events"][0]["date"] == "2027-06-05"
+    assert open(legacy, "rb").read() == before                 # old file untouched
+
+    # imported only once: deleting everything and restarting must not bring the games back
+    client.delete("/api/games/7"); client.delete("/api/games/9")
+    assert make_app().test_client().get("/api/games").json["games"] == []

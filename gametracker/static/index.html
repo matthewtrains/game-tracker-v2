@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Game Tracker</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <img src="/static/favicon.svg" alt="" width="36" height="36">
+    <h1>Game Tracker</h1>
+    <span id="demo-badge" class="badge badge-demo" hidden>Demo mode</span>
+  </div>
+  <div class="top-actions">
+    <input id="filter" type="search" placeholder="Filter games…" aria-label="Filter games" autocomplete="off">
+    <button id="add-btn" class="btn btn-primary" type="button">+ Add game</button>
+  </div>
+</header>
+
+<div id="demo-note" class="banner" hidden>
+  Demo mode is on. These five games are fictional and stored in a temporary database that is wiped on every restart. Your real data is not loaded or changed.
+</div>
+
+<nav id="tabs" class="tabs" role="tablist" aria-label="Lists"></nav>
+
+<main id="main" aria-live="polite"></main>
+
+<footer class="foot">
+  <div id="version" class="version">Loading version…</div>
+  <div class="credits">
+    Game data and images from <a href="https://rawg.io/" target="_blank" rel="noopener">RAWG</a> ·
+    Completion times from <a href="https://howlongtobeat.com/" target="_blank" rel="noopener">HowLongToBeat</a> ·
+    Prices from the <a href="https://store.steampowered.com/" target="_blank" rel="noopener">Steam</a> store.
+    Not affiliated with any of them.
+  </div>
+</footer>
+
+<dialog id="add-dialog" class="modal" aria-labelledby="add-title"></dialog>
+<dialog id="detail-dialog" class="modal modal-wide" aria-labelledby="detail-title"></dialog>
+<dialog id="event-dialog" class="modal modal-narrow" aria-labelledby="event-title"></dialog>
+<div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
