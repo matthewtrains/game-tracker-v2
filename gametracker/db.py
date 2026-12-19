@@ -49,6 +49,10 @@ SCHEMA = {
         ("hltb_complete", "REAL"),
         ("hltb_status", "TEXT"),
         ("hltb_checked_at", "TEXT"),
+        ("user_score", "REAL"),         # Metacritic user score, 0-10
+        ("mc_slug", "TEXT"),
+        ("mc_status", "TEXT"),
+        ("mc_checked_at", "TEXT"),
         ("created_at", "TEXT"),
         ("updated_at", "TEXT"),
         ("completed_at", "TEXT"),

@@ -544,3 +544,76 @@ def test_import_from_first_version_database(tmp_path, make_app):
     # imported only once: deleting everything and restarting must not bring the games back
     client.delete("/api/games/7"); client.delete("/api/games/9")
     assert make_app().test_client().get("/api/games").json["games"] == []
+
+
+# ------------------------------------------------------ Metacritic user score
+def _fake_mc(calls, score=8.5, items=None):
+    def fake(path, **params):
+        calls.append(path)
+        if path.startswith("/finder/"):
+            return {"data": {"items": items if items is not None else [
+                {"type": "game-title", "title": "Hades II", "slug": "hades-ii", "criticScoreSummary": {"score": 95}},
+                {"type": "game-title", "title": "Hades", "slug": "hades", "criticScoreSummary": {"score": 93}},
+            ]}}
+        return {"data": {"item": {"score": score, "reviewCount": 5816}}}
+    return fake
+
+
+def test_user_score_lookup_is_cached_and_fills_critic_score(client, monkeypatch):
+    from gametracker import sources
+    calls = []
+    monkeypatch.setattr(sources, "_mc_get", _fake_mc(calls))
+    gid = client.post("/api/games", json={"title": "Hades", "list": "backlog"}).get_json()["game"]["id"]
+    g = client.post(f"/api/games/{gid}/userscore", json={}).get_json()["game"]
+    assert (g["user_score"], g["metacritic"], g["mc_slug"], g["mc_status"]) == (8.5, 93, "hades", "ok")
+    assert calls == ["/finder/metacritic/search/Hades/web", "/reviews/metacritic/user/games/hades/stats/web"]
+    client.post(f"/api/games/{gid}/userscore", json={})           # cached: no new requests
+    assert len(calls) == 2
+    client.post(f"/api/games/{gid}/userscore", json={"refresh": True})
+    assert len(calls) == 4
+    assert client.get("/api/games").get_json()["games"][0]["user_score"] == 8.5
+
+
+def test_user_score_not_found_and_errors_keep_existing_values(client, monkeypatch):
+    import requests
+    from gametracker import sources
+    gid = client.post("/api/games", json={"title": "My Homebrew Thing", "list": "backlog", "metacritic": 70}).get_json()["game"]["id"]
+    assert client.patch(f"/api/games/{gid}", json={"user_score": "7.25"}).get_json()["game"]["user_score"] == 7.2
+    assert client.patch(f"/api/games/{gid}", json={"user_score": 11}).status_code == 400
+
+    def down(path, **params):
+        raise requests.ConnectionError("offline")
+    monkeypatch.setattr(sources, "_mc_get", down)
+    r = client.post(f"/api/games/{gid}/userscore", json={}).get_json()
+    assert r["game"]["mc_status"] == "error" and r["game"]["mc_checked_at"] is None and r["game"]["user_score"] == 7.2
+    assert "Metacritic" in r["message"]
+
+    monkeypatch.setattr(sources, "_mc_get", _fake_mc([]))        # only unrelated titles come back
+    r = client.post(f"/api/games/{gid}/userscore", json={}).get_json()
+    assert r["game"]["mc_status"] == "not_found" and r["game"]["mc_checked_at"]
+    assert (r["game"]["user_score"], r["game"]["metacritic"]) == (7.2, 70)
+
+    monkeypatch.setattr(sources, "_mc_get", lambda path, **kw: {"unexpected": ["shape"]})
+    assert sources.metacritic_lookup("Hades")["status"] == "not_found"
+    monkeypatch.setattr(sources, "_mc_get", _fake_mc([], score=None))
+    out = sources.metacritic_lookup("Hades")                     # listed, but too few ratings for a score
+    assert out["status"] == "ok" and out["user_score"] is None
+
+
+def test_demo_games_are_never_looked_up_online(make_app):
+    games = make_app(DEMO_MODE=True).test_client().get("/api/games").get_json()["games"]
+    assert all(g["mc_checked_at"] and g["time_to_beat"]["checked_at"] for g in games)
+    assert sorted(g["user_score"] for g in games if g["user_score"] is not None) == [7.2, 7.9, 8.6]
+
+
+def test_old_database_gains_user_score_column(make_app, tmp_path):
+    import sqlite3
+    data = tmp_path / "data"
+    client = make_app().test_client()
+    gid = client.post("/api/games", json={"title": "Keep Me", "list": "backlog"}).get_json()["game"]["id"]
+    conn = sqlite3.connect(data / "gametracker.db")
+    for col in ("user_score", "mc_slug", "mc_status", "mc_checked_at"):
+        conn.execute(f"ALTER TABLE games DROP COLUMN {col}")
+    conn.commit(); conn.close()
+    g = make_app().test_client().get(f"/api/games/{gid}").get_json()["game"]
+    assert g["title"] == "Keep Me" and g["user_score"] is None

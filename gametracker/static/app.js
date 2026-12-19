@@ -231,6 +231,12 @@
     }
   }
 
+  // Score chips. The Metacritic user score (0-10) comes first; the critic score is only a fallback on cards.
+  const userChip = (g, long) => (g.user_score === null || g.user_score === undefined ? null
+    : h("span", { class: `chip score ${scoreClass(g.user_score * 10)}`, title: "Metacritic user score (out of 10)", text: `${long ? "User score" : "User"} ${Number(g.user_score).toFixed(1)}` }));
+  const criticChip = (g, long) => (g.metacritic === null || g.metacritic === undefined ? null
+    : h("span", { class: `chip score ${scoreClass(g.metacritic)}`, title: "Metacritic critic score (out of 100)", text: `${long ? "Critic score" : "Critics"} ${g.metacritic}` }));
+
   // Time to beat on the card: all three HowLongToBeat figures, or RAWG's average when that is all there is.
   function ttbRow(g) {
     const t = g.time_to_beat;
@@ -244,13 +250,24 @@
       item("Main", t.main), item("+ Extras", t.extra), item("100%", t.complete));
   }
 
-  // Games that were never looked up get their times fetched quietly, one at a time, so cards fill in by themselves.
+  // Games that were never looked up get their user score and times fetched quietly, one at a time, so cards fill in by themselves.
   const ttbTried = new Set();
+  const scoreTried = new Set();
   let ttbRunning = false;
   async function backfillTtb() {
     if (ttbRunning) return;
     ttbRunning = true;
     try {
+      for (;;) {
+        const s = state.games.find((x) => !x.mc_checked_at && !scoreTried.has(x.id));
+        if (!s) break;
+        scoreTried.add(s.id);
+        try {
+          const r = await api(`/api/games/${s.id}/userscore`, { method: "POST", body: { refresh: false } });
+          const i = state.games.findIndex((x) => x.id === s.id);
+          if (i >= 0) { state.games[i] = r.game; render(); }
+        } catch (e) { /* stays blank; Refresh in the details window still works */ }
+      }
       for (;;) {
         const g = state.games.find((x) => !x.time_to_beat.checked_at && !ttbTried.has(x.id));
         if (!g) break;
@@ -283,7 +300,8 @@
     }
 
     const chips = [];
-    if (g.metacritic !== null) chips.push(h("span", { class: `chip score ${scoreClass(g.metacritic)}`, title: "Metacritic score", text: String(g.metacritic) }));
+    const score = userChip(g) || criticChip(g);
+    if (score) chips.push(score);
     for (const name of g.genres.slice(0, 3)) chips.push(h("span", { class: "chip", text: name }));
 
     const moves = (MOVES[g.list] || []).map(([label, target, primary]) => h("button", {
@@ -495,6 +513,7 @@
       edition: h("input", { type: "text", name: "edition", value: g.edition || "", placeholder: "e.g. Steelbook" }),
       price_paid: h("input", { type: "number", name: "price_paid", value: g.price_paid ?? "", min: "0", step: "0.01", inputmode: "decimal", placeholder: "0.00" }),
       base_price: h("input", { type: "number", name: "base_price", value: g.base_price ?? "", min: "0", step: "0.01", inputmode: "decimal", placeholder: "0.00" }),
+      user_score: h("input", { type: "number", name: "user_score", value: g.user_score ?? "", min: "0", max: "10", step: "0.1", inputmode: "decimal" }),
       metacritic: h("input", { type: "number", name: "metacritic", value: g.metacritic ?? "", min: "0", max: "100", step: "1", inputmode: "numeric" }),
       platforms: h("input", { type: "text", name: "platforms", value: g.platforms.join(", "), placeholder: "Comma separated" }),
       genres: h("input", { type: "text", name: "genres", value: g.genres.join(", "), placeholder: "Comma separated" }),
@@ -598,6 +617,7 @@
         price_paid: f.price_paid.value === "" ? null : f.price_paid.value,
         base_price: f.base_price.value === "" ? null : f.base_price.value,
         metacritic: f.metacritic.value === "" ? null : f.metacritic.value,
+        user_score: f.user_score.value === "" ? null : f.user_score.value,
         platforms: f.platforms.value, genres: f.genres.value,
         description: f.description.value, notes: f.notes.value, priority: f.priority.checked, steam_appid: steamAppId,
       };
@@ -609,6 +629,21 @@
       await loadAll();
     });
 
+    const scoreHint = h("p", { class: "hint", id: "score-hint", text: g.mc_status === "demo" ? "Made-up scores for this fictional demo game."
+      : g.mc_status === "ok" ? `Looked up on Metacritic${g.mc_checked_at ? " on " + niceDate(g.mc_checked_at) : ""}.`
+      : g.mc_status === "not_found" ? "No matching game was found on Metacritic. You can type a score in."
+      : "Scores are looked up on Metacritic by title. You can also type one in." });
+    const scoreBtn = h("button", { class: "btn", type: "button", id: "score-refresh", onclick: (ev) => busy(ev.currentTarget, async () => {
+      const r = await api(`/api/games/${g.id}/userscore`, { method: "POST", body: { refresh: true } });
+      const i = state.games.findIndex((x) => x.id === g.id);
+      if (i >= 0) state.games[i] = r.game;
+      render();
+      if (r.game.mc_status === "ok") {
+        if (r.game.user_score !== null) f.user_score.value = r.game.user_score;
+        if (f.metacritic.value === "" && r.game.metacritic !== null) f.metacritic.value = r.game.metacritic;
+      }
+      scoreHint.textContent = r.message || "Updated from Metacritic.";
+    }) }, "Refresh");
     const fact = (k, v) => (v === null || v === undefined || v === "" ? null : h("div", {}, h("dt", { text: k }), h("dd", {}, v)));
     const stamp = (s) => (s ? `${niceDate(s)}${s.length > 10 ? " " + s.slice(11, 16) : ""}` : null);
     const platformOptions = h("datalist", { id: "platform-options" },
@@ -618,7 +653,7 @@
       h("img", { class: "big-cover", id: "detail-cover", src: g.cover_url, alt: `Cover art for ${g.title}`, onerror: (ev) => { if (!ev.target.dataset.fb) { ev.target.dataset.fb = "1"; ev.target.src = "/static/placeholder.svg"; } } }),
       h("div", { class: "chips" },
         h("span", { class: "chip", text: LIST_LABEL[g.list] }),
-        g.metacritic !== null ? h("span", { class: `chip score ${scoreClass(g.metacritic)}`, text: `Metacritic ${g.metacritic}` }) : null,
+        userChip(g, true), criticChip(g, true),
         g.release_date ? h("span", { class: "chip", text: niceDate(g.release_date) }) : null,
         g.genres.map((n) => h("span", { class: "chip", text: n })),
         g.platforms.map((n) => h("span", { class: "chip", text: n }))),
@@ -644,7 +679,9 @@
           h("label", {}, "Release date", f.release_date),
           h("label", {}, "My platform", f.platform, platformOptions),
           h("label", {}, "Edition", f.edition),
-          h("label", {}, "Metacritic score", f.metacritic),
+          h("label", {}, "Metacritic user score (0 to 10)", h("div", { class: "inline" }, f.user_score, scoreBtn)),
+          h("label", {}, "Metacritic critic score (0 to 100)", f.metacritic),
+          h("div", { class: "full" }, scoreHint),
           h("div", { class: "full" },
             h("div", { class: "form-grid" },
               h("label", {}, "Price paid", h("div", { class: "inline" }, f.price_paid, priceBtn)),
@@ -659,6 +696,7 @@
           fact("Added", stamp(g.created_at)), fact("Last changed", stamp(g.updated_at)), fact("Completed", stamp(g.completed_at)),
           fact("RAWG", g.rawg_slug ? h("a", { href: `https://rawg.io/games/${encodeURIComponent(g.rawg_slug)}`, target: "_blank", rel: "noopener", text: `#${g.rawg_id}` }) : (g.rawg_id ? `#${g.rawg_id}` : null)),
           fact("Steam app", g.steam_appid ? h("a", { href: `https://store.steampowered.com/app/${g.steam_appid}/`, target: "_blank", rel: "noopener", text: `#${g.steam_appid}` }) : null),
+          fact("Metacritic", g.mc_slug ? h("a", { href: `https://www.metacritic.com/game/${encodeURIComponent(g.mc_slug)}/`, target: "_blank", rel: "noopener", text: g.mc_slug }) : null),
           fact("HowLongToBeat", g.time_to_beat.hltb_id ? h("a", { href: `https://howlongtobeat.com/game/${g.time_to_beat.hltb_id}`, target: "_blank", rel: "noopener", text: `#${g.time_to_beat.hltb_id}` }) : null))),
     ];
 

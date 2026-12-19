@@ -205,6 +205,18 @@ def create_app(config=None):
                 if not 0 <= v <= 100:
                     raise ApiError("Metacritic score must be between 0 and 100.")
                 out["metacritic"] = v
+        if "user_score" in data:
+            v = data["user_score"]
+            if v is None or v == "":
+                out["user_score"] = None
+            else:
+                try:
+                    v = round(float(v), 1)
+                except (TypeError, ValueError):
+                    raise ApiError("User score must be a number.")
+                if not 0 <= v <= 10:
+                    raise ApiError("User score must be between 0 and 10.")
+                out["user_score"] = v
         if "price_paid" in data:
             out["price_paid"] = clean_money(data["price_paid"], "Price paid")
         if "base_price" in data:
@@ -462,6 +474,34 @@ def create_app(config=None):
                     message += " Showing RAWG's average playtime instead."
             row = load_game(game_id)
         out = {"time_to_beat": time_to_beat(row), "fetched": refresh or message is not None}
+        if message:
+            out["message"] = message
+        return jsonify(out)
+
+    @app.post("/api/games/<int:game_id>/userscore")
+    def games_userscore(game_id):
+        """Metacritic user score. Looked up once per game, then cached until refresh is asked for."""
+        row = load_game(game_id)
+        refresh = bool((request.get_json(silent=True) or {}).get("refresh"))
+        message = None
+        if row["mc_status"] == "demo":
+            message = "This is a fictional demo game, so there is nothing to look up."
+        elif refresh or not row["mc_checked_at"]:
+            result = sources.metacritic_lookup(row["title"])
+            conn = get_db()
+            if result["status"] == "ok":
+                # A score typed in by hand is only replaced when Metacritic actually has one.
+                conn.execute("UPDATE games SET mc_slug=?, mc_status='ok', mc_checked_at=?, "
+                             "user_score=COALESCE(?, user_score), metacritic=COALESCE(metacritic, ?) WHERE id=?",
+                             (result["slug"], now(), result["user_score"], result["critic_score"], game_id))
+            elif result["status"] == "not_found":
+                conn.execute("UPDATE games SET mc_status='not_found', mc_checked_at=? WHERE id=?", (now(), game_id))
+            else:   # network trouble: do not mark as checked, so it is tried again later
+                conn.execute("UPDATE games SET mc_status='error' WHERE id=?", (game_id,))
+            conn.commit()
+            message = result.get("message")
+            row = load_game(game_id)
+        out = {"game": game_json(row)}
         if message:
             out["message"] = message
         return jsonify(out)

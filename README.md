@@ -12,6 +12,7 @@ A small self-hosted web app for keeping track of the games you are playing, plan
 - Pre-orders show release date, price, edition and platform, sorted by soonest release.
 - Priority star, text filter, notes, delete.
 - Details window with large cover art, the full description and every stored field.
+- Metacritic user score on every game card, looked up by title from [Metacritic](https://www.metacritic.com/) and cached, with a Refresh button. The critic score is shown in the details window.
 - Time to beat (Main, Main + Extras, Completionist) from [HowLongToBeat](https://howlongtobeat.com/), cached, with a Refresh button. Falls back to RAWG's average playtime.
 - Playtime log: sessions with date, duration and note, a running total, and a progress bar against the main-story time.
 - Price paid, with a "Get base price" button that looks up the regular list price on the [Steam](https://store.steampowered.com/) store. Steam/PC games only. Nothing is saved until you press Save.
@@ -118,6 +119,7 @@ Anything you add or change in demo mode disappears on restart. Set `DEMO_MODE=fa
 | --- | --- | --- |
 | [RAWG](https://rawg.io/) | Search, details, cover art, average playtime | Official API with your own key. Free keys are for personal use and have a monthly request limit. See the [RAWG API terms](https://rawg.io/apidocs). |
 | [HowLongToBeat](https://howlongtobeat.com/) | Main, Main + Extras and Completionist hours | HowLongToBeat has no official API. This app uses the community library [howlongtobeatpy](https://github.com/ScrappyCocco/HowLongToBeat-PythonAPI), which reads the public website and can stop working if the site changes. When that happens the app keeps the times it already saved and falls back to RAWG's average playtime. Results are cached, so the site is only asked once per game unless you press Refresh. |
+| [Metacritic](https://www.metacritic.com/) | User score (0 to 10) on cards and in details; critic score when RAWG has none | Metacritic has no official API. This app calls the same endpoints the Metacritic website uses, matching games by title. They can change or stop working without notice; when that happens the app keeps the scores it already saved, and you can type a score in by hand. Each game is looked up once, then cached until you press Refresh. |
 | [Steam](https://store.steampowered.com/) | "Get base price" | Uses the public store search and app-details endpoints, which are unofficial and rate limited. It returns the regular (non-sale) list price of the best title match, preferring the standard edition. Only works for games sold on Steam. Always check the number before saving. |
 | [GitHub](https://github.com/matthewtrains/game-tracker-v2) | "Update available" badge | One unauthenticated API request per hour at most, asking which commit the newest published image was built from. |
 

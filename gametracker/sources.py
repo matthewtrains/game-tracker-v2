@@ -1,4 +1,5 @@
-"""Outside data sources: RAWG (metadata), HowLongToBeat (time to beat), Steam (base price).
+"""Outside data sources: RAWG (metadata), HowLongToBeat (time to beat), Steam (base price),
+Metacritic (user score).
 
 Every function here is defensive: network trouble or an unexpected response
 turns into a SourceError (or a "not found" result), never an unhandled crash.
@@ -242,4 +243,54 @@ def steam_base_price(title, country="US"):
     out.update(price=round(initial / 100, 2), currency=currency or "USD")
     if final is not None and final < initial:
         out["sale_price"] = round(final / 100, 2)
+    return out
+
+
+# ----------------------------------------------------------- Metacritic ----
+# Metacritic has no public API. These are the endpoints its own website calls, with the
+# key that website ships to every visitor. They can change without notice, so every
+# failure here is reported as a status and never raised.
+MC_BASE = "https://backend.metacritic.com"
+MC_KEY = os.environ.get("METACRITIC_WEB_KEY") or "1MOZgmNFxvmljaQR1X9KAij9Mo4xAY3u"
+MC_UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                       "Chrome/131.0 Safari/537.36"}
+
+
+def _mc_get(path, **params):
+    from urllib.parse import quote
+    r = requests.get(MC_BASE + quote(path), params={"apiKey": MC_KEY, **params}, headers=MC_UA, timeout=12)
+    if r.status_code == 404:
+        return None
+    r.raise_for_status()
+    return r.json()
+
+
+def metacritic_lookup(title):
+    """Find a game on Metacritic and return its user score (0-10).
+
+    Returns {"status": "ok"|"not_found"|"error", ...}. Never raises.
+    """
+    try:
+        found = _mc_get(f"/finder/metacritic/search/{title.replace('/', ' ')}/web",
+                        mcoTypeId=13, offset=0, limit=10) or {}
+        items = [it for it in ((found.get("data") or {}).get("items") or [])
+                 if isinstance(it, dict) and it.get("type") == "game-title" and it.get("slug")]
+        ranked = sorted(((_steam_score(title, it.get("title")), it) for it in items),
+                        key=lambda t: t[0], reverse=True)
+        if not ranked or ranked[0][0] < 0.75:
+            return {"status": "not_found", "message": "No matching game on Metacritic."}
+        item = ranked[0][1]
+        slug = item["slug"]
+        critic = (item.get("criticScoreSummary") or {}).get("score")
+        stats = _mc_get(f"/reviews/metacritic/user/games/{slug}/stats/web") or {}
+        summary = (stats.get("data") or {}).get("item") or {}
+        score = summary.get("score")
+        score = round(float(score), 1) if isinstance(score, (int, float)) and not isinstance(score, bool) and score > 0 else None
+        critic = int(critic) if isinstance(critic, (int, float)) and not isinstance(critic, bool) and 0 < critic <= 100 else None
+    except (requests.RequestException, ValueError, TypeError, AttributeError, KeyError) as e:
+        return {"status": "error", "message": f"Metacritic lookup failed ({e.__class__.__name__})."}
+    out = {"status": "ok", "slug": slug, "name": item.get("title"), "user_score": score, "critic_score": critic,
+           "reviews": summary.get("reviewCount"), "url": f"https://www.metacritic.com/game/{slug}/"}
+    if score is None:
+        out["message"] = "Metacritic has no user score for this game yet."
     return out

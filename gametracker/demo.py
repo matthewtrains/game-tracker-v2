@@ -179,7 +179,7 @@ def seed(conn, covers_dir):
     games = [
         dict(title="Emberfall: Ashes of the Ninth Sun", list="playing", priority=1, cover="demo-emberfall.svg",
              release_date=day(-210), platforms=["PC", "PlayStation 5", "Xbox Series S/X"],
-             genres=["Action", "RPG"], metacritic=88, platform="PC", edition="Standard",
+             genres=["Action", "RPG"], metacritic=88, user_score=8.6, platform="PC", edition="Standard",
              price_paid=44.99, base_price=59.99, hltb_main=32.0, hltb_extra=51.5, hltb_complete=84.0,
              notes="Stuck on the Cinder Warden. Try the frost build.",
              description="Nine suns once lit the realm of Vael. Eight have burned out. As the last Ashwalker, "
@@ -187,14 +187,14 @@ def seed(conn, covers_dir):
                          "before the long dark arrives.\n\nEmberfall is a fictional game created for this demo."),
         dict(title="The Lantern Keeper's Almanac", list="backlog", priority=0, cover="demo-lantern-keeper.svg",
              release_date=day(-400), platforms=["PC", "Nintendo Switch"], genres=["Adventure", "Simulation"],
-             metacritic=81, platform="Nintendo Switch", edition="Standard", price_paid=19.99, base_price=24.99,
+             metacritic=81, user_score=7.9, platform="Nintendo Switch", edition="Standard", price_paid=19.99, base_price=24.99,
              hltb_main=14.5, hltb_extra=22.0, hltb_complete=36.0, notes="Cozy pick for the holidays.",
              description="Inherit a crumbling lighthouse on the island of Wick and keep its almanac: chart "
                          "tides, guide lost boats home and befriend the island's odd residents, one foggy "
                          "night at a time.\n\nA fictional game created for this demo."),
         dict(title="Neon Drift Protocol", list="completed", priority=0, cover="demo-neon-drift.svg",
              release_date=day(-700), platforms=["PC", "PlayStation 5"], genres=["Racing", "Arcade"],
-             metacritic=76, platform="PC", edition="Standard", price_paid=12.49, base_price=29.99,
+             metacritic=76, user_score=7.2, platform="PC", edition="Standard", price_paid=12.49, base_price=29.99,
              hltb_main=9.0, hltb_extra=15.0, hltb_complete=27.5, completed_at=day(-20),
              notes="Finished the Midnight Circuit. Soundtrack is great.",
              description="Outrun the grid. A synth-soaked arcade racer where every drift charges your "
@@ -220,8 +220,10 @@ def seed(conn, covers_dir):
         g["platforms"] = json.dumps(g["platforms"])
         g["genres"] = json.dumps(g["genres"])
         g.update(created_at=now, updated_at=now)
+        # Fictional games must never be looked up online, so every one is marked as already checked.
+        g.update(hltb_checked_at=now, mc_checked_at=now, mc_status="demo")
         if g.get("hltb_main"):
-            g.update(hltb_status="demo", hltb_checked_at=now, hltb_name=g["title"])
+            g.update(hltb_status="demo", hltb_name=g["title"])
         cols = ", ".join(f'"{k}"' for k in g)
         cur = conn.execute(f"INSERT INTO games ({cols}) VALUES ({', '.join('?' * len(g))})", list(g.values()))
         ids[g["title"]] = cur.lastrowid
