@@ -2,6 +2,9 @@
 
 Newest first. The app reads this file to show "What's new" in the footer.
 
+## 1.4.0 - 2026-12-19
+- Add window: a RAWG / Steam switch chooses where search results come from. Steam needs no key and fills in the cover, release date, genres, description and base price, which helps with newer PC games RAWG doesn't list.
+
 ## 1.3.0 - 2026-12-19
 - Backup and export: download a zip of the database and covers, or export your games as CSV or JSON, from the new Tools menu.
 - Cover upload: upload an image or paste an image address in a game's details.

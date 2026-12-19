@@ -901,3 +901,53 @@ def test_old_upgrade_backups_are_pruned(tmp_path):
     assert db.prune_backups(path) == 3
     left = sorted(p.name for p in tmp_path.iterdir())
     assert len(left) == 5 and left[0].endswith("20260103-000000.bak")
+
+
+def test_steam_search_and_add(make_app, monkeypatch):
+    app = make_app()
+    c = app.test_client()
+    png = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cfc0f01f00050001ff89993d1d0000000049454e44ae426082")
+
+    def fake_get(url, params=None, **kw):
+        if "storesearch" in url:
+            assert params["term"] == "causal loop"
+            return FakeResp(payload={"items": [
+                {"type": "app", "id": 3374460, "name": "Causal Loop", "platforms": {"windows": True, "mac": False}},
+                {"type": "bundle", "id": 5, "name": "Some bundle"}]})
+        if "appdetails" in url:
+            return FakeResp(payload={"3374460": {"success": True, "data": {
+                "name": "Causal Loop", "short_description": "Break the <b>loop</b> &amp; survive.", "is_free": False,
+                "release_date": {"coming_soon": False, "date": "Apr 23, 2026"}, "platforms": {"windows": True},
+                "genres": [{"id": "1", "description": "Action"}, {"id": "25", "description": "Adventure"}],
+                "price_overview": {"initial": 1999, "final": 1499, "currency": "USD"},
+                "header_image": "https://shared.akamai.steamstatic.com/x/header.jpg"}}})
+        resp = FakeResp(content=png, ctype="image/png")
+        resp.content = png
+        return resp
+    monkeypatch.setattr(sources.requests, "get", fake_get)
+
+    r = c.get("/api/search?q=causal loop&source=steam")       # works without a RAWG key
+    assert r.status_code == 200
+    res = r.get_json()["results"]
+    assert [x["title"] for x in res] == ["Causal Loop"] and res[0]["steam_appid"] == 3374460 and res[0]["platforms"] == ["PC"]
+    assert c.get("/api/search?q=causal loop").status_code == 503  # RAWG still needs its key
+
+    r = c.post("/api/games", json={"steam_lookup": 3374460, "list": "wishlist"})
+    assert r.status_code == 201, r.get_json()
+    g = r.get_json()["game"]
+    assert g["title"] == "Causal Loop" and g["steam_appid"] == 3374460 and g["list"] == "wishlist"
+    assert g["release_date"] == "2026-04-23" and g["genres"] == ["Action", "Adventure"] and g["platforms"] == ["PC"]
+    assert g["base_price"] == 19.99 and g["price_paid"] is None and g["platform"] == "PC"
+    assert g["description"] == "Break the loop & survive."
+    assert g["cover"] and g["cover"].startswith("steam-3374460")
+    assert c.get(g["cover_url"]).status_code == 200
+
+    assert c.post("/api/games", json={"steam_lookup": "abc"}).status_code == 400
+    monkeypatch.setattr(sources.requests, "get", lambda *a, **k: FakeResp(payload={"1": {"success": False}}))
+    assert c.post("/api/games", json={"steam_lookup": 1}).status_code == 502
+
+
+def test_steam_date_formats():
+    assert sources._steam_date("Mar 5, 2024") == "2024-03-05"
+    assert sources._steam_date("5 Mar, 2024") == "2024-03-05"
+    assert sources._steam_date("Coming soon") is None and sources._steam_date("Q1 2027") is None and sources._steam_date(None) is None

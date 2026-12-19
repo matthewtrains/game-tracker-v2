@@ -7,7 +7,7 @@ A small self-hosted web app for keeping track of the games you are playing, plan
 ## Features
 
 - Five lists: Now Playing, Backlog, Pre-orders, Wishlist, Completed, with one-click buttons to move a game (Play, Done, Released, Replay, Pre-order, Bought).
-- Add games by searching [RAWG](https://rawg.io/): cover art, release date, platforms, genres, Metacritic score and description are filled in, and the cover is saved locally. Without a RAWG key you can still add games by hand; they get a placeholder cover.
+- Add games by searching [RAWG](https://rawg.io/): cover art, release date, platforms, genres, Metacritic score and description are filled in, and the cover is saved locally. A switch in the Add window searches the [Steam](https://store.steampowered.com/) store instead, which needs no key and covers PC games RAWG doesn't list. You can always add games by hand; they get a placeholder cover.
 - Wishlist grouped by events (for example "Summer Game Fest"), each with a name, date and notes.
 - Pre-orders show release date, price, edition and platform, sorted by soonest release.
 - Priority star, text filter, notes, delete.

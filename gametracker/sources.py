@@ -4,6 +4,8 @@ Metacritic (user score).
 Every function here is defensive: network trouble or an unexpected response
 turns into a SourceError (or a "not found" result), never an unhandled crash.
 """
+import html
+from datetime import datetime
 import concurrent.futures
 import difflib
 import ipaddress
@@ -246,6 +248,66 @@ def steam_base_price(title, country="US"):
     if final is not None and final < initial:
         out["sale_price"] = round(final / 100, 2)
     return out
+
+
+def steam_search(query, country="US"):
+    """Search the Steam store by name. Needs no key. Returns the same shape as rawg_search."""
+    try:
+        r = requests.get("https://store.steampowered.com/api/storesearch/",
+                         params={"term": query, "l": "english", "cc": (country or "US").upper()}, headers=UA, timeout=12)
+        r.raise_for_status()
+        items = (r.json() or {}).get("items") or []
+    except (requests.RequestException, ValueError) as e:
+        raise SourceError(f"Could not reach the Steam store ({e.__class__.__name__}).")
+    out = []
+    for it in items:
+        if it.get("type") != "app" or not it.get("id") or not it.get("name"):
+            continue
+        p = it.get("platforms") or {}
+        score = it.get("metascore")
+        out.append({"steam_appid": it["id"], "title": it["name"], "release_date": None,
+                    "cover_url": it.get("tiny_image") or f"https://cdn.akamai.steamstatic.com/steam/apps/{int(it['id'])}/header.jpg",
+                    "platforms": [n for k, n in (("windows", "PC"), ("mac", "macOS"), ("linux", "Linux")) if p.get(k)],
+                    "genres": [], "metacritic": int(score) if str(score or "").isdigit() and int(score) > 0 else None})
+    return out[:12]
+
+
+def _steam_date(text):
+    """Steam writes dates as 'Mar 5, 2024' or '5 Mar, 2024'. Anything vaguer ('Coming soon', 'Q1 2027') gives None."""
+    text = (text or "").strip()
+    for fmt in ("%b %d, %Y", "%d %b, %Y", "%B %d, %Y", "%d %B, %Y", "%d %b %Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+def steam_details(appid, country="US"):
+    """Title, release date, genres, description and list price of one Steam app."""
+    appid = int(appid)
+    try:
+        r = requests.get("https://store.steampowered.com/api/appdetails",
+                         params={"appids": appid, "cc": (country or "US").upper(), "l": "english"}, headers=UA, timeout=15)
+        r.raise_for_status()
+        entry = (r.json() or {}).get(str(appid)) or {}
+    except (requests.RequestException, ValueError, AttributeError) as e:
+        raise SourceError(f"Could not reach the Steam store ({e.__class__.__name__}).")
+    d = entry.get("data")
+    if not entry.get("success") or not isinstance(d, dict) or not d.get("name"):
+        raise SourceError("Steam has no store page for that game in this region.")
+    p = d.get("platforms") or {}
+    desc = d.get("short_description") or ""
+    desc = html.unescape(re.sub(r"<[^>]+>", "", desc.replace("<br>", "\n").replace("<br />", "\n"))).strip()
+    po = d.get("price_overview") or {}
+    price = round(po["initial"] / 100, 2) if isinstance(po.get("initial"), (int, float)) else (0.0 if d.get("is_free") else None)
+    score = (d.get("metacritic") or {}).get("score")
+    return {"steam_appid": appid, "title": d["name"].strip(),
+            "release_date": _steam_date((d.get("release_date") or {}).get("date")),
+            "platforms": [n for k, n in (("windows", "PC"), ("mac", "macOS"), ("linux", "Linux")) if p.get(k)],
+            "genres": [g.get("description") for g in (d.get("genres") or []) if isinstance(g, dict) and g.get("description")][:8],
+            "metacritic": score if isinstance(score, int) else None,
+            "description": desc or None, "base_price": price}
 
 
 # ----------------------------------------------------------- Metacritic ----

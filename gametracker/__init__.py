@@ -384,10 +384,17 @@ def create_app(config=None):
 
     @app.get("/api/search")
     def search():
-        if not cfg["RAWG_API_KEY"]:
-            raise ApiError("Online search is off because no RAWG_API_KEY is set. You can still add games manually.",
-                           503, "no_key")
         q = (request.args.get("q") or "").strip()
+        if request.args.get("source") == "steam":       # the Steam store needs no key
+            if len(q) < 2:
+                return jsonify({"results": []})
+            try:
+                return jsonify({"results": sources.steam_search(q, cfg["STEAM_COUNTRY"])})
+            except sources.SourceError as e:
+                raise ApiError(str(e), 502, "steam_error")
+        if not cfg["RAWG_API_KEY"]:
+            raise ApiError("RAWG search is off because no RAWG_API_KEY is set. You can still search Steam or add games manually.",
+                           503, "no_key")
         if len(q) < 2:
             return jsonify({"results": []})
         try:
@@ -443,6 +450,21 @@ def create_app(config=None):
                 release_date=info.get("release_date"), platforms=json.dumps(info.get("platforms") or []),
                 genres=json.dumps(info.get("genres") or []), metacritic=info.get("metacritic"),
                 description=info.get("description"), rawg_playtime=info.get("rawg_playtime"))
+        elif data.get("steam_lookup") not in (None, ""):
+            # Added from a Steam store search: details, list price and cover all come from Steam.
+            try:
+                info = sources.steam_details(int(data["steam_lookup"]), cfg["STEAM_COUNTRY"])
+            except (TypeError, ValueError):
+                raise ApiError("Invalid Steam app id.")
+            except sources.SourceError as e:
+                raise ApiError(str(e), 502, "steam_error")
+            cover = sources.steam_cover(info["steam_appid"], covers_dir)
+            if not cover:
+                warning = "The cover image could not be downloaded, so a placeholder is shown."
+            fields.update(
+                title=info["title"], steam_appid=info["steam_appid"], cover=cover, release_date=info["release_date"],
+                platforms=json.dumps(info["platforms"]), genres=json.dumps(info["genres"]), metacritic=info["metacritic"],
+                description=info["description"], base_price=info["base_price"], platform="PC")
         fields.update(clean_fields(data))     # anything the user typed wins over RAWG
         if not fields.get("title"):
             raise ApiError("Title is required.")

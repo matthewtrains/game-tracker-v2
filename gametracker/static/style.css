@@ -253,6 +253,13 @@ a.btn { text-decoration: none; }
 .check-list .check.off { color: var(--muted); }
 .check-list .grow { flex: 1; overflow-wrap: anywhere; }
 .release h4 { font-size: 15.5px; } .release ul { margin: 8px 0 0; padding-left: 20px; color: #cfd5e4; } .release li { margin: 4px 0; }
+.search-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--gap); }
+.seg { display: inline-flex; gap: 4px; padding: 4px; border: 1px solid var(--border); border-radius: 12px; background: #10141d; }
+.seg-btn { min-height: var(--btn-h); min-width: 84px; padding: 0 16px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font: inherit; font-weight: 600; cursor: pointer; }
+.seg-btn:hover { color: var(--text); }
+.seg-btn[aria-checked="true"] { background: var(--accent); color: var(--accent-ink); }
+.seg-btn[disabled] { opacity: .45; cursor: not-allowed; }
+.seg-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .linkish { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; min-height: 24px; }
 button.badge { cursor: pointer; font-family: inherit; min-height: 28px; }
 

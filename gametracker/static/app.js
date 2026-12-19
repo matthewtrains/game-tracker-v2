@@ -498,23 +498,44 @@
     const results = h("div", { class: "results", id: "search-results" });
     const searchInput = h("input", { type: "search", id: "search-input", placeholder: "Search for a game…", autocomplete: "off" });
     let searchSeq = 0;
+    // Where search results come from. RAWG covers every platform but needs a key; the Steam store needs none.
+    let source = state.config.rawg_enabled && store.get("gt.source") !== "steam" ? "rawg" : "steam";
+    const SOURCE_NAME = { rawg: "RAWG", steam: "Steam" };
+    const sourceHint = h("p", { class: "hint", id: "source-hint" });
+    const sourceBtns = Object.keys(SOURCE_NAME).map((id) => h("button", {
+      class: "seg-btn", type: "button", role: "radio", "data-source": id, disabled: id === "rawg" && !state.config.rawg_enabled,
+      title: id === "rawg" && !state.config.rawg_enabled ? "Needs a RAWG API key" : null,
+      onclick: () => { source = id; store.set("gt.source", id); syncSource(); results.replaceChildren(); if (searchInput.value.trim().length >= 2) runSearch(searchBtn); else searchInput.focus(); },
+    }, SOURCE_NAME[id]));
+    const syncSource = () => {
+      for (const b of sourceBtns) b.setAttribute("aria-checked", String(b.dataset.source === source));
+      sourceHint.textContent = source === "steam"
+        ? "Steam: PC games sold on the Steam store. Fills in cover, release date, genres, description and base price."
+        : "RAWG: games on every platform. Fills in cover, release date, platforms, genres, critic score and description.";
+    };
+    syncSource();
     const runSearch = async (btn) => {
       const q = searchInput.value.trim();
       if (q.length < 2) { results.replaceChildren(h("p", { class: "hint", text: "Type at least two letters." })); return; }
       const seq = ++searchSeq;
-      results.replaceChildren(h("p", { class: "hint", text: "Searching RAWG…" }));
+      const from = source;
+      results.replaceChildren(h("p", { class: "hint", text: `Searching ${SOURCE_NAME[from]}…` }));
       await busy(btn, async () => {
         try {
-          const data = await api(`/api/search?q=${encodeURIComponent(q)}`);
+          const data = await api(`/api/search?q=${encodeURIComponent(q)}${from === "steam" ? "&source=steam" : ""}`);
           if (seq !== searchSeq) return;
-          if (!data.results.length) { results.replaceChildren(h("p", { class: "hint", text: "No results. Try another spelling, or add it manually below." })); return; }
+          if (!data.results.length) {
+            const other = from === "steam" ? (state.config.rawg_enabled ? "switch to RAWG, " : "") : "switch to Steam, ";
+            results.replaceChildren(h("p", { class: "hint", id: "no-results", text: `No results on ${SOURCE_NAME[from]}. Check the spelling, ${other}or add it manually below.` }));
+            return;
+          }
           results.replaceChildren(...data.results.map((r) => h("div", { class: "result" },
-            h("img", { src: r.cover_url || PLACEHOLDER, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }),
+            h("img", { src: r.cover_url || PLACEHOLDER, alt: "", loading: "lazy", referrerpolicy: "no-referrer", onerror: (ev) => { if (!ev.target.dataset.fb) { ev.target.dataset.fb = "1"; ev.target.src = PLACEHOLDER; } } }),
             h("div", { class: "info" },
               h("b", { text: r.title }),
-              h("span", { text: [r.release_date ? r.release_date.slice(0, 4) : "TBA", r.platforms.slice(0, 4).join(", "), r.metacritic ? `Metacritic ${r.metacritic}` : ""].filter(Boolean).join(" · ") })),
+              h("span", { text: [r.steam_appid ? "Steam" : (r.release_date ? r.release_date.slice(0, 4) : "TBA"), r.platforms.slice(0, 4).join(", "), r.metacritic ? `Metacritic ${r.metacritic}` : ""].filter(Boolean).join(" · ") })),
             h("button", { class: "btn btn-primary", type: "button", onclick: (ev) => { const addBtn = ev.currentTarget; busy(addBtn, async () => {
-              const out = await api("/api/games", { method: "POST", body: { rawg_id: r.rawg_id, ...target() } });
+              const out = await api("/api/games", { method: "POST", body: { ...(r.steam_appid ? { steam_lookup: r.steam_appid } : { rawg_id: r.rawg_id }), ...target() } });
               toast(`Added “${out.game.title}” to ${LIST_LABEL[out.game.list]}.`);
               if (out.warning) toast(out.warning, true);
               addBtn.textContent = "Added";
@@ -539,25 +560,29 @@
       dlg.close();
       openDetail(out.game.id);
     });
-    const manualBtn = h("button", { class: "btn" + (state.config.rawg_enabled ? "" : " btn-primary"), type: "button", id: "manual-add-btn", onclick: (ev) => addManual(ev.currentTarget) }, "Add manually");
+    const manualBtn = h("button", { class: "btn", type: "button", id: "manual-add-btn", onclick: (ev) => addManual(ev.currentTarget) }, "Add manually");
     manualTitle.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); addManual(manualBtn); } });
 
     const body = [h("div", { class: "form-grid" }, h("label", {}, "Add to list", listSel), evWrap)];
-    if (state.config.rawg_enabled) {
-      body.push(h("div", {}, h("label", { for: "search-input", text: "Search RAWG" }), h("div", { class: "inline", style: "margin-top:6px" }, searchInput, searchBtn)), results,
-        h("div", { class: "divider", text: "or add it yourself" }));
-    } else {
+    body.push(
+      h("div", {},
+        h("div", { class: "search-head" }, h("label", { for: "search-input", text: "Search for a game" }),
+          h("div", { class: "seg", id: "source-switch", role: "radiogroup", "aria-label": "Search source" }, sourceBtns)),
+        h("div", { class: "inline", style: "margin-top:6px" }, searchInput, searchBtn), sourceHint),
+      results);
+    if (!state.config.rawg_enabled) {
       body.push(h("div", { class: "notice", id: "no-key-notice" },
-        "Online search is off because no RAWG API key is set. Add ",
+        "RAWG search is off because no RAWG API key is set, so only Steam can be searched. Add ",
         h("code", { text: "RAWG_API_KEY" }), " to the container's environment (free key at ",
         h("a", { href: "https://rawg.io/apidocs", target: "_blank", rel: "noopener", text: "rawg.io/apidocs" }),
-        ") and restart to get cover art and details automatically. Until then you can add games manually; they get a placeholder cover."));
+        ") and restart to search console games too."));
     }
+    body.push(h("div", { class: "divider", text: "or add it yourself" }));
     body.push(h("div", {}, h("label", { for: "manual-title", text: "Add manually" }), h("div", { class: "inline", style: "margin-top:6px" }, manualTitle, manualBtn),
       h("p", { class: "hint", text: "Manual games open straight away so you can fill in the details." })));
 
     showDialog(dlg, "Add a game", "add-title", body, [h("button", { class: "btn", type: "button", onclick: () => dlg.close() }, "Close")]);
-    (state.config.rawg_enabled ? searchInput : manualTitle).focus();
+    searchInput.focus();
   }
 
   // ----- event -----
