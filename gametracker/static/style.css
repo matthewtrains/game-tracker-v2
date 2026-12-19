@@ -101,7 +101,8 @@ main { flex: 1; padding: 24px clamp(16px, 3vw, 40px) 40px; width: 100%; max-widt
 .empty.small { padding: 20px; }
 
 /* ---------- cards ---------- */
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); gap: 22px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--card-min, 360px)), 1fr)); gap: 22px; }
+.tool-size input[type="range"] { display: block; width: 100%; height: var(--btn-h); margin: 0; accent-color: var(--accent); cursor: pointer; background: transparent; }
 .card {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden;
   display: flex; flex-direction: column; cursor: pointer; transition: border-color .12s, transform .12s;

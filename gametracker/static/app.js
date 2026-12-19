@@ -253,6 +253,14 @@
     }
   }
 
+  /** Smallest card width in px. The grid fits as many cards per row as the space allows and stretches them to fill it. */
+  function cardSize() {
+    const n = parseInt(store.get("gt.cardsize"), 10);
+    return n >= 160 && n <= 560 ? n : 360;
+  }
+  function applyCardSize() { document.documentElement.style.setProperty("--card-min", cardSize() + "px"); }
+  applyCardSize();
+
   /** Sort, group and filter controls for the list being shown. */
   function renderToolbar(shown) {
     const bar = $("toolbar");
@@ -272,6 +280,9 @@
       sel("group-select", "Group by", groups, groups.some(([v]) => v === state.group) ? state.group : "none", (v) => { state.group = v; store.set("gt.group", v); render(); }),
       platforms.length ? sel("platform-select", "Platform", [["", "All platforms"], ...platforms.map((p) => [p, p])], state.platform, (v) => { state.platform = v; render(); }) : null,
       genres.length ? sel("genre-select", "Genre", [["", "All genres"], ...genres.map((p) => [p, p])], state.genre, (v) => { state.genre = v; render(); }) : null,
+      h("label", { class: "tool tool-size" }, "Card size",
+        h("input", { type: "range", id: "card-size", min: "160", max: "560", step: "20", value: String(cardSize()),
+          oninput: (ev) => { store.set("gt.cardsize", ev.target.value); applyCardSize(); } })),
       h("div", { class: "tool-end" },
         h("span", { class: "tool-count", id: "tool-count", text: active ? `${shown} of ${inList.length} shown` : `${inList.length} game${inList.length === 1 ? "" : "s"}` }),
         active ? h("button", { class: "btn", type: "button", id: "clear-filters", onclick: () => { state.platform = ""; state.genre = ""; state.filter = ""; $("filter").value = ""; render(); } }, "Clear filters") : null,

@@ -2,6 +2,9 @@
 
 Newest first. The app reads this file to show "What's new" in the footer.
 
+## 1.5.0 - 2026-12-19
+- Card size slider in the toolbar. Each row fits as many cards as the screen allows and stretches them to fill the space; the size is remembered.
+
 ## 1.4.0 - 2026-12-19
 - Add window: a RAWG / Steam switch chooses where search results come from. Steam needs no key and fills in the cover, release date, genres, description and base price, which helps with newer PC games RAWG doesn't list.
 
