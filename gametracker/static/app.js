@@ -154,6 +154,7 @@
     state.games = g.games;
     state.events = e.events;
     render();
+    backfillTtb();
   }
   const refresh = () => loadAll().catch(fail);
 
@@ -230,6 +231,39 @@
     }
   }
 
+  // Time to beat on the card: all three HowLongToBeat figures, or RAWG's average when that is all there is.
+  function ttbRow(g) {
+    const t = g.time_to_beat;
+    if (!t || !(t.main || t.extra || t.complete)) return null;
+    if (t.source === "rawg") {
+      return h("div", { class: "card-ttb", title: "RAWG average playtime (HowLongToBeat had nothing)" },
+        h("span", {}, "Average playtime ", h("b", { text: hours(t.main) })));
+    }
+    const item = (label, v) => h("span", {}, label + " ", h("b", { text: hours(v) }));
+    return h("div", { class: "card-ttb", title: t.source === "demo" ? "Made-up times for this demo game" : "Time to beat from HowLongToBeat" },
+      item("Main", t.main), item("+ Extras", t.extra), item("100%", t.complete));
+  }
+
+  // Games that were never looked up get their times fetched quietly, one at a time, so cards fill in by themselves.
+  const ttbTried = new Set();
+  let ttbRunning = false;
+  async function backfillTtb() {
+    if (ttbRunning) return;
+    ttbRunning = true;
+    try {
+      for (;;) {
+        const g = state.games.find((x) => !x.time_to_beat.checked_at && !ttbTried.has(x.id));
+        if (!g) break;
+        ttbTried.add(g.id);
+        try {
+          const r = await api(`/api/games/${g.id}/timetobeat`, { method: "POST", body: { refresh: false } });
+          const cur = state.games.find((x) => x.id === g.id);
+          if (cur) { cur.time_to_beat = r.time_to_beat; render(); }
+        } catch (e) { /* stays blank; Refresh in the details window still works */ }
+      }
+    } finally { ttbRunning = false; }
+  }
+
   function card(g) {
     const open = () => openDetail(g.id);
     const stop = (fn) => (ev) => { ev.stopPropagation(); fn(ev); };
@@ -280,6 +314,7 @@
           }, g.priority ? "★" : "☆")),
         meta.length ? h("div", { class: "meta" }, meta) : null,
         chips.length ? h("div", { class: "chips" }, chips) : null,
+        ttbRow(g),
         g.list === "wishlist" || g.list === "preorder" ? null : progressBar(g),
         g.notes ? h("div", { class: "note-snip", text: g.notes }) : null,
         h("div", { class: "card-actions" },
