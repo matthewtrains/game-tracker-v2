@@ -617,3 +617,287 @@ def test_old_database_gains_user_score_column(make_app, tmp_path):
     conn.commit(); conn.close()
     g = make_app().test_client().get(f"/api/games/{gid}").get_json()["game"]
     assert g["title"] == "Keep Me" and g["user_score"] is None
+
+
+# =============================================================== 1.3.0 ===
+PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+       b"\x00\x00\x00\rIDATx\x9cc\xf8\xcf\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99=\x1d\x00\x00\x00\x00IEND\xaeB`\x82")
+
+
+def _add(client, **fields):
+    fields.setdefault("list", "backlog")
+    return client.post("/api/games", json=fields).get_json()["game"]
+
+
+def test_rating_review_and_completion_fields(client):
+    g = _add(client, title="Rated", list="completed")
+    r = client.patch(f"/api/games/{g['id']}", json={"my_rating": "8.75", "my_review": " Great. ", "completion": "extras"})
+    g = r.get_json()["game"]
+    assert (g["my_rating"], g["my_review"], g["completion"]) == (8.8, "Great.", "extras")
+    assert client.patch(f"/api/games/{g['id']}", json={"my_rating": 10.5}).status_code == 400
+    assert client.patch(f"/api/games/{g['id']}", json={"completion": "sort of"}).status_code == 400
+    g = client.patch(f"/api/games/{g['id']}", json={"my_rating": "", "my_review": "", "completion": ""}).get_json()["game"]
+    assert (g["my_rating"], g["my_review"], g["completion"]) == (None, None, None)
+
+
+def test_password_is_off_by_default(client):
+    assert client.get("/api/auth").get_json() == {"required": False, "signed_in": True}
+    assert client.get("/api/games").status_code == 200
+    cfg = client.get("/api/config").get_json()
+    assert cfg["auth_required"] is False and cfg["feed_token"] is None
+
+
+def test_password_protects_everything_but_health_and_login(make_app):
+    app = make_app(APP_PASSWORD="hunter2 ünïcode")
+    c = app.test_client()
+    assert c.get("/api/health").status_code == 200 and c.get("/").status_code == 200
+    assert c.get("/static/app.js").status_code == 200
+    assert c.get("/api/auth").get_json() == {"required": True, "signed_in": False}
+    for path in ("/api/games", "/api/config", "/api/stats", "/api/backup", "/api/export.csv", "/covers/x.png",
+                 "/calendar.ics", "/api/ha", "/api/version", "/api/changelog"):
+        r = c.get(path)
+        assert r.status_code == 401 and r.get_json()["code"] == "auth", path
+    assert c.post("/api/games", json={"title": "Nope"}).status_code == 401
+    assert c.post("/api/login", json={"password": "wrong"}).status_code == 401
+    assert c.post("/api/login", json={"password": "hunter2 ünïcode"}).get_json() == {"signed_in": True}
+    assert c.get("/api/games").status_code == 200
+    token = c.get("/api/config").get_json()["feed_token"]
+    assert len(token) == 32
+    assert c.post("/api/logout").get_json() == {"signed_in": False}
+    assert c.get("/api/games").status_code == 401
+
+    fresh = app.test_client()                      # feeds accept the token instead of a login
+    assert fresh.get(f"/calendar.ics?token={token}").status_code == 200
+    assert fresh.get("/api/ha", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+    assert fresh.get("/calendar.ics?token=nope").status_code == 401
+    assert fresh.get(f"/api/games?token={token}").status_code == 401      # the token only opens the feeds
+
+    other = make_app(APP_PASSWORD="changed").test_client()                # a new password signs everyone out
+    with c.session_transaction() as sess:
+        stale = dict(sess)
+    with other.session_transaction() as sess:
+        sess.update(stale)
+    assert other.get("/api/games").status_code == 401
+
+
+def test_login_locks_after_repeated_failures(make_app):
+    c = make_app(APP_PASSWORD="pw").test_client()
+    for _ in range(5):
+        assert c.post("/api/login", json={"password": "x"}).status_code == 401
+    r = c.post("/api/login", json={"password": "pw"})
+    assert r.status_code == 429 and r.get_json()["code"] == "locked"
+
+
+def test_backup_zip_and_exports(client, tmp_path):
+    import io, sqlite3, zipfile
+    g = _add(client, title="=Formula, \"quoted\"", list="playing", price_paid=10, notes="line1\nline2")
+    client.post(f"/api/games/{g['id']}/sessions", json={"hours": 2, "date": "2026-03-01"})
+    client.post(f"/api/games/{g['id']}/cover", data={"file": (io.BytesIO(PNG), "c.png")}, content_type="multipart/form-data")
+
+    r = client.get("/api/backup")
+    assert r.status_code == 200 and "game-tracker-backup-" in r.headers["Content-Disposition"]
+    z = zipfile.ZipFile(io.BytesIO(r.data))
+    names = z.namelist()
+    assert "gametracker.db" in names and "README.txt" in names and any(n.startswith("covers/custom-") for n in names)
+    restored = tmp_path / "restored.db"
+    restored.write_bytes(z.read("gametracker.db"))
+    conn = sqlite3.connect(restored)
+    assert conn.execute("SELECT title FROM games").fetchone()[0] == '=Formula, "quoted"'
+    assert conn.execute("SELECT minutes FROM sessions").fetchone()[0] == 120
+    conn.close()
+
+    r = client.get("/api/export.json")
+    data = r.get_json()
+    assert "attachment" in r.headers["Content-Disposition"]
+    assert data["games"][0]["sessions"] == [{"date": "2026-03-01", "minutes": 120, "note": None}]
+    assert data["games"][0]["played_hours"] == 2
+
+    import csv
+    r = client.get("/api/export.csv")
+    rows = list(csv.DictReader(io.StringIO(r.data.decode("utf-8-sig"))))
+    assert rows[0]["title"] == "'=Formula, \"quoted\"" and rows[0]["notes"] == "line1\nline2"   # formula defused
+    assert rows[0]["played_hours"] == "2.0" and rows[0]["price_paid"] == "10.0"
+    assert make_empty_csv_has_header(client)
+
+
+def make_empty_csv_has_header(client):
+    for g in client.get("/api/games").get_json()["games"]:
+        client.delete(f"/api/games/{g['id']}")
+    return client.get("/api/export.csv").data.decode("utf-8-sig").startswith("id,title,list,")
+
+
+def test_cover_upload_replace_and_remove(client, monkeypatch):
+    import io, os
+    from gametracker import sources
+    covers = client.application.config["COVERS_DIR"]
+    g = _add(client, title="Manual Game")
+    up = lambda data, name="a.png": client.post(f"/api/games/{g['id']}/cover", data={"file": (io.BytesIO(data), name)},
+                                                content_type="multipart/form-data")
+    assert up(b"<svg onload=alert(1)>", "x.svg").status_code == 400          # not an image we accept
+    assert up(b"MZ\x90\x00 fake", "evil.png").status_code == 400            # extension is not trusted
+    first = up(PNG).get_json()["game"]["cover_url"]
+    assert first.startswith("/covers/custom-") and first.endswith(".png")
+    assert client.get(first).data == PNG
+    second = up(b"\xff\xd8\xff\xe0" + b"0" * 64, "photo.bin").get_json()["game"]["cover_url"]
+    assert second.endswith(".jpg") and len(os.listdir(covers)) == 1          # the old file is cleaned up
+
+    assert client.post(f"/api/games/{g['id']}/cover", json={"url": "http://127.0.0.1:8080/x.png"}).status_code == 400
+    assert client.post(f"/api/games/{g['id']}/cover", json={"url": "http://localhost/x.png"}).status_code == 400
+    assert client.post(f"/api/games/{g['id']}/cover", json={"url": "file:///etc/passwd"}).status_code == 400
+    assert client.post(f"/api/games/{g['id']}/cover", json={}).status_code == 400
+    monkeypatch.setattr(sources, "fetch_image", lambda url: (PNG, ".png"))
+    assert client.post(f"/api/games/{g['id']}/cover", json={"url": "https://example.com/a.png"}).get_json()["game"]["cover_url"].endswith(".png")
+
+    gone = client.delete(f"/api/games/{g['id']}/cover").get_json()["game"]
+    assert gone["cover_url"] == "/static/placeholder.svg" and os.listdir(covers) == []
+
+
+def test_fetch_image_refuses_private_addresses_even_after_redirect(monkeypatch):
+    import pytest
+    from gametracker import sources
+
+    class Resp:
+        status_code = 302
+        headers = {"Location": "http://192.168.1.10/admin.png"}
+        def close(self): pass
+    monkeypatch.setattr(sources, "_public_host", lambda host: host == "example.com")
+    monkeypatch.setattr(sources.requests, "get", lambda *a, **k: Resp())
+    with pytest.raises(sources.SourceError, match="public internet"):
+        sources.fetch_image("https://example.com/a.png")
+    assert sources._public_host("127.0.0.1") is False and sources._public_host("10.0.0.5") is False
+
+
+def test_calendar_feed(client):
+    from datetime import date, timedelta
+    soon = (date.today() + timedelta(days=12)).isoformat()
+    _add(client, title="Pre; Ordered, Game", list="preorder", release_date=soon, platform="PS5", edition="Steelbook", price_paid=69.99)
+    _add(client, title="Wished " + "long " * 30, list="wishlist", release_date=soon)
+    _add(client, title="Old wish", list="wishlist", release_date="2001-01-01")
+    _add(client, title="Owned", list="backlog", release_date=soon)
+    client.post("/api/events", json={"name": "Summer Game Fest", "date": soon})
+    r = client.get("/calendar.ics")
+    text = r.data.decode()
+    assert r.mimetype == "text/calendar" and text.startswith("BEGIN:VCALENDAR\r\n") and text.endswith("END:VCALENDAR\r\n")
+    assert text.count("BEGIN:VEVENT") == 3 and text.count("BEGIN:VALARM") == 1
+    assert "SUMMARY:Pre\\; Ordered\\, Game releases (PS5\\, Steelbook)" in text
+    assert f"DTSTART;VALUE=DATE:{soon.replace('-', '')}" in text and "Pre-ordered for $69.99" in text
+    assert "Old wish" not in text and "Owned" not in text and "SUMMARY:Summer Game Fest" in text
+    assert all(len(line.encode()) <= 75 for line in text.split("\r\n"))
+
+
+def test_home_assistant_endpoint(client):
+    from datetime import date, timedelta
+    today = date.today()
+    assert client.get("/api/ha").get_json()["next_release"] is None
+    a = _add(client, title="Playing Now", list="playing")
+    _add(client, title="Later", list="preorder", release_date=(today + timedelta(days=40)).isoformat())
+    _add(client, title="Sooner", list="wishlist", release_date=(today + timedelta(days=3)).isoformat(), platform="PC")
+    client.post(f"/api/games/{a['id']}/sessions", json={"hours": 1, "minutes": 30, "date": today.isoformat()})
+    client.post(f"/api/games/{a['id']}/sessions", json={"hours": 4, "date": (today - timedelta(days=20)).isoformat()})
+    d = client.get("/api/ha").get_json()
+    assert d["next_release_title"] == "Sooner" and d["next_release_days"] == 3 and d["next_release"]["platform"] == "PC"
+    assert [u["title"] for u in d["upcoming"]] == ["Sooner", "Later"]
+    assert d["now_playing"] == ["Playing Now"] and d["current_game"] == "Playing Now"
+    assert (d["hours_last_7_days"], d["hours_last_30_days"], d["hours_total"]) == (1.5, 5.5, 5.5)
+    assert d["counts"] == {"playing": 1, "backlog": 0, "preorder": 1, "wishlist": 1, "completed": 0}
+
+
+def test_year_in_review_completion_and_rating_stats(client):
+    a = _add(client, title="Finished", list="completed", price_paid=20, my_rating=9, completion="complete")
+    b = _add(client, title="Dropped", list="completed", completion="abandoned", my_rating=4)
+    _add(client, title="Unset", list="completed")
+    client.patch(f"/api/games/{a['id']}", json={"user_score": 8})
+    client.post(f"/api/games/{a['id']}/sessions", json={"hours": 3, "date": "2025-06-01"})
+    client.post(f"/api/games/{b['id']}/sessions", json={"hours": 1, "date": "2025-07-01"})
+    s = client.get("/api/stats").get_json()
+    by_year = {y["year"]: y for y in s["years"]}
+    assert by_year[2025]["minutes"] == 240 and by_year[2025]["sessions"] == 2
+    assert [t["title"] for t in by_year[2025]["top_games"]] == ["Finished", "Dropped"]
+    from datetime import date
+    this = by_year[date.today().year]
+    assert (this["completed"], this["abandoned"], this["added"], this["spent"]) == (2, 1, 3, 20.0)
+    assert {c["name"]: c["count"] for c in s["completion"]} == {"Main story": 0, "Main + extras": 0, "100%": 1, "Abandoned": 1, "Not set": 1}
+    r = s["ratings"]
+    assert (r["rated"], r["average_mine"], r["compared"], r["average_mine_compared"], r["average_users_compared"]) == (2, 6.5, 1, 9.0, 8.0)
+    assert r["rows"][0] == {"id": a["id"], "title": "Finished", "mine": 9.0, "users": 8.0, "diff": 1.0}
+
+
+def test_bulk_add_options(make_app, monkeypatch):
+    from gametracker import sources
+    client = make_app(RAWG_API_KEY="k").test_client()
+    monkeypatch.setattr(sources, "rawg_search", lambda q, key: [{"rawg_id": 7, "title": "Hades"}, {"rawg_id": 8, "title": "Hades II"}])
+    monkeypatch.setattr(sources, "rawg_details", lambda rid, key: {"title": "Hades", "rawg_slug": "hades", "release_date": "2020-09-17",
+                        "cover_url": None, "platforms": ["PC"], "genres": ["Action"], "metacritic": 93, "rawg_playtime": 20, "description": "d"})
+    r = client.post("/api/games", json={"title": "hades", "list": "backlog", "match": True, "skip_duplicate": True})
+    g = r.get_json()["game"]
+    assert r.status_code == 201 and (g["title"], g["rawg_id"], g["metacritic"]) == ("Hades", 7, 93)
+    again = client.post("/api/games", json={"title": "HADES!", "match": True, "skip_duplicate": True})
+    assert again.status_code == 200 and again.get_json()["duplicate"] is True
+    monkeypatch.setattr(sources, "rawg_search", lambda q, key: [{"rawg_id": 9, "title": "Something Else Entirely"}])
+    g = client.post("/api/games", json={"title": "My Obscure Game", "match": True, "skip_duplicate": True}).get_json()["game"]
+    assert g["rawg_id"] is None and g["title"] == "My Obscure Game"
+
+    monkeypatch.setattr(sources, "steam_cover", lambda appid, d: None)
+    g = client.post("/api/games", json={"title": "Steam Thing", "steam_appid": 440, "steam_cover": True, "played_minutes": 600,
+                                         "played_note": "Imported from Steam", "skip_lookup": True}).get_json()["game"]
+    assert g["played_minutes"] == 600
+    sess = client.get(f"/api/games/{g['id']}/sessions").get_json()["sessions"]
+    assert sess[0]["date"] is None and sess[0]["note"] == "Imported from Steam"
+    assert client.get("/api/stats").get_json()["playtime"]["last_30_days_minutes"] == 0   # undated total stays out of charts
+    dup = client.post("/api/games", json={"title": "Renamed On Steam", "steam_appid": 440, "skip_duplicate": True})
+    assert dup.get_json()["duplicate"] is True and len(client.get("/api/games").get_json()["games"]) == 3
+
+
+def test_steam_library_preview(make_app, monkeypatch):
+    from gametracker import sources
+    assert make_app().test_client().get("/api/import/steam?profile=x").status_code == 503
+    client = make_app(STEAM_API_KEY="k").test_client()
+    _add(client, title="Portal 2")
+    calls = []
+
+    def fake(path, key, **params):
+        calls.append((path, params))
+        if "ResolveVanityURL" in path:
+            return {"steamid": "76561198000000001"} if params["vanityurl"] == "gaben" else {}
+        return {"games": [{"appid": 620, "name": "Portal 2", "playtime_forever": 30}, {"appid": 440, "name": "Team Fortress 2", "playtime_forever": 900},
+                          {"appid": 1, "name": ""}]}
+    monkeypatch.setattr(sources, "_steam_api", fake)
+    games = client.get("/api/import/steam?profile=https://steamcommunity.com/id/gaben/").get_json()["games"]
+    assert games == [{"appid": 440, "title": "Team Fortress 2", "minutes": 900, "already": False},
+                     {"appid": 620, "title": "Portal 2", "minutes": 30, "already": True}]
+    assert calls[1][1]["steamid"] == "76561198000000001"
+    client.get("/api/import/steam?profile=https://steamcommunity.com/profiles/76561198000000002")
+    assert calls[-1][1]["steamid"] == "76561198000000002" and len(calls) == 3
+    assert client.get("/api/import/steam?profile=nobody").status_code == 502
+    monkeypatch.setattr(sources, "_steam_api", lambda path, key, **p: {})
+    r = client.get("/api/import/steam?profile=76561198000000002")
+    assert r.status_code == 502 and "private" in r.get_json()["error"]
+
+
+def test_changelog_parsing_and_endpoint(client, monkeypatch):
+    from gametracker import version
+    text = "# What's new\n\n## 2.0.0 - 2027-01-01\n- New thing\n  wrapped line\n- Another\n\n## 1.3.0 - 2026-12-19\n- Older\n"
+    entries = version.parse_changelog(text)
+    assert entries[0] == {"version": "2.0.0", "date": "2027-01-01", "items": ["New thing wrapped line", "Another"]}
+    d = client.get("/api/changelog").get_json()
+    assert d["version"] == d["current"][0]["version"] and d["current"][0]["items"] and d["newer"] == []
+    assert client.get("/api/version").get_json()["version"] == d["version"]
+
+    class R:
+        status_code = 200
+    R.text = text.replace("1.3.0", d["version"])
+    monkeypatch.setattr(version, "version_info", lambda force=False: {"update_available": True, "repo": "o/r"})
+    monkeypatch.setattr(version.requests, "get", lambda *a, **k: R())
+    monkeypatch.setitem(version._notes_cache, "entries", None)
+    newer = client.get("/api/changelog").get_json()["newer"]
+    assert [e["version"] for e in newer] == ["2.0.0"]
+
+
+def test_old_upgrade_backups_are_pruned(tmp_path):
+    from gametracker import db
+    path = str(tmp_path / "gametracker.db")
+    for i in range(8):
+        open(f"{path}.pre-upgrade-2026010{i}-000000.bak", "w").close()
+    assert db.prune_backups(path) == 3
+    left = sorted(p.name for p in tmp_path.iterdir())
+    assert len(left) == 5 and left[0].endswith("20260103-000000.bak")

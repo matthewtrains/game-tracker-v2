@@ -179,7 +179,7 @@ def seed(conn, covers_dir):
     games = [
         dict(title="Emberfall: Ashes of the Ninth Sun", list="playing", priority=1, cover="demo-emberfall.svg",
              release_date=day(-210), platforms=["PC", "PlayStation 5", "Xbox Series S/X"],
-             genres=["Action", "RPG"], metacritic=88, user_score=8.6, platform="PC", edition="Standard",
+             genres=["Action", "RPG"], metacritic=88, user_score=8.6, my_rating=9, platform="PC", edition="Standard",
              price_paid=44.99, base_price=59.99, hltb_main=32.0, hltb_extra=51.5, hltb_complete=84.0,
              notes="Stuck on the Cinder Warden. Try the frost build.",
              description="Nine suns once lit the realm of Vael. Eight have burned out. As the last Ashwalker, "
@@ -194,14 +194,16 @@ def seed(conn, covers_dir):
                          "night at a time.\n\nA fictional game created for this demo."),
         dict(title="Neon Drift Protocol", list="completed", priority=0, cover="demo-neon-drift.svg",
              release_date=day(-700), platforms=["PC", "PlayStation 5"], genres=["Racing", "Arcade"],
-             metacritic=76, user_score=7.2, platform="PC", edition="Standard", price_paid=12.49, base_price=29.99,
+             metacritic=76, user_score=7.2, my_rating=8.5, completion="extras",
+             my_review="Short, sharp and stylish. The last act drags a little, but the soundtrack carries it.",
+             platform="PC", edition="Standard", price_paid=12.49, base_price=29.99,
              hltb_main=9.0, hltb_extra=15.0, hltb_complete=27.5, completed_at=day(-20),
              notes="Finished the Midnight Circuit. Soundtrack is great.",
              description="Outrun the grid. A synth-soaked arcade racer where every drift charges your "
                          "overdrive and every city is one long neon straightaway.\n\nA fictional game created "
                          "for this demo."),
         dict(title="Starwake Odyssey", list="preorder", priority=1, cover="demo-starwake.svg",
-             release_date=day(38), platforms=["PlayStation 5", "Xbox Series S/X", "PC"],
+             release_date=day(24), platforms=["PlayStation 5", "Xbox Series S/X", "PC"],
              genres=["Adventure", "Strategy"], metacritic=None, platform="PlayStation 5",
              edition="Steelbook Edition", price_paid=79.99, base_price=69.99,
              notes="Steelbook pre-ordered. Ships release week.",

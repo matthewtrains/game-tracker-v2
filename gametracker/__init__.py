@@ -10,12 +10,13 @@ from datetime import date, datetime, timedelta
 from flask import Flask, g, jsonify, request, send_from_directory
 
 from . import db as dbm
-from . import demo, sources, version
+from . import demo, extras, sources, version
 
 LISTS = ["playing", "backlog", "preorder", "wishlist", "completed"]
 OWNED = ("playing", "backlog", "completed")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-TEXT_FIELDS = ("title", "description", "notes", "platform", "edition")
+TEXT_FIELDS = ("title", "description", "notes", "platform", "edition", "my_review")
+COMPLETIONS = ("main", "extras", "complete", "abandoned")
 COVER_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
@@ -49,6 +50,8 @@ def create_app(config=None):
         "RAWG_API_KEY": (os.environ.get("RAWG_API_KEY") or "").strip(),
         "STEAM_COUNTRY": (os.environ.get("STEAM_COUNTRY") or "US").strip().upper()[:2] or "US",
         "CURRENCY_SYMBOL": os.environ.get("CURRENCY_SYMBOL", "$"),
+        "APP_PASSWORD": os.environ.get("APP_PASSWORD") or "",                   # empty = no login
+        "STEAM_API_KEY": (os.environ.get("STEAM_API_KEY") or "").strip(),       # only for "Import Steam library"
         "HLTB_AUTO": True,      # look up time-to-beat in the background when a game is added
     }
     cfg.update(config or {})
@@ -62,7 +65,9 @@ def create_app(config=None):
         db_path = os.path.join(root, "gametracker.db")
     covers_dir = os.path.join(root, "covers")
     os.makedirs(covers_dir, exist_ok=True)
-    app.config.update(DB_PATH=db_path, COVERS_DIR=covers_dir, STORAGE_ROOT=root)
+    app.config.update(DB_PATH=db_path, COVERS_DIR=covers_dir, STORAGE_ROOT=root,
+                      MAX_CONTENT_LENGTH=16 * 1024 * 1024)
+    auth = extras.setup_auth(app, cfg, root)
 
     fresh = not os.path.exists(db_path)
     changes = dbm.migrate(db_path, backup=not cfg["DEMO_MODE"])
@@ -106,6 +111,10 @@ def create_app(config=None):
         if request.path.startswith("/api/"):
             return jsonify({"error": "Not found."}), 404
         return "Not found", 404
+
+    @app.errorhandler(413)
+    def _too_big(_e):
+        return jsonify({"error": "That upload is too large (12 MB at most)."}), 413
 
     @app.errorhandler(405)
     def _bad_method(_e):
@@ -176,10 +185,10 @@ def create_app(config=None):
             if f in data:
                 v = data[f]
                 v = "" if v is None else str(v).strip()
-                out[f] = v[:20000] if f in ("description", "notes") else v[:300]
+                out[f] = v[:20000] if f in ("description", "notes", "my_review") else v[:300]
         if "title" in out and not out["title"]:
             raise ApiError("Title is required.")
-        for f in ("description", "notes", "platform", "edition"):
+        for f in ("description", "notes", "platform", "edition", "my_review"):
             if f in out and out[f] == "":
                 out[f] = None
         if "list" in data:
@@ -217,6 +226,23 @@ def create_app(config=None):
                 if not 0 <= v <= 10:
                     raise ApiError("User score must be between 0 and 10.")
                 out["user_score"] = v
+        if "my_rating" in data:
+            v = data["my_rating"]
+            if v is None or v == "":
+                out["my_rating"] = None
+            else:
+                try:
+                    v = round(float(v), 1)
+                except (TypeError, ValueError):
+                    raise ApiError("My rating must be a number.")
+                if not 0 <= v <= 10:
+                    raise ApiError("My rating must be between 0 and 10.")
+                out["my_rating"] = v
+        if "completion" in data:
+            v = data["completion"] or None
+            if v is not None and v not in COMPLETIONS:
+                raise ApiError(f"Completion must be one of: {', '.join(COMPLETIONS)}.")
+            out["completion"] = v
         if "price_paid" in data:
             out["price_paid"] = clean_money(data["price_paid"], "Price paid")
         if "base_price" in data:
@@ -347,6 +373,9 @@ def create_app(config=None):
             "currency_symbol": cfg["CURRENCY_SYMBOL"],
             "steam_country": cfg["STEAM_COUNTRY"],
             "lists": LISTS,
+            "auth_required": auth["required"],
+            "feed_token": auth["token"],            # only set when a password protects the app
+            "steam_import": bool(cfg["STEAM_API_KEY"]),
         })
 
     @app.get("/api/version")
@@ -377,6 +406,24 @@ def create_app(config=None):
         fields = {"list": "backlog"}
         warning = None
         rawg_id = data.get("rawg_id")
+        title = str(data.get("title") or "").strip()
+        if data.get("skip_duplicate") and rawg_id in (None, ""):
+            # Used by bulk import: adding the same title or Steam app twice returns the existing game.
+            for r in get_db().execute(GAME_SQL).fetchall():
+                same_app = data.get("steam_appid") not in (None, "") and str(r["steam_appid"]) == str(data["steam_appid"])
+                if same_app or (title and sources._norm(r["title"]) == sources._norm(title)):
+                    return jsonify({"game": game_json(r), "duplicate": True})
+        if data.get("match") and rawg_id in (None, "") and title and cfg["RAWG_API_KEY"]:
+            try:        # bulk import: use RAWG's details when a result clearly matches the title
+                rawg_id = sources.rawg_best_match(title, cfg["RAWG_API_KEY"])
+            except sources.SourceError:
+                rawg_id = None
+            if rawg_id and get_db().execute("SELECT 1 FROM games WHERE rawg_id=?", (rawg_id,)).fetchone() \
+                    and data.get("skip_duplicate"):
+                row = get_db().execute(GAME_SQL + " WHERE rawg_id=?", (rawg_id,)).fetchone()
+                return jsonify({"game": game_json(row), "duplicate": True})
+            if rawg_id:
+                data = {k: v for k, v in data.items() if k != "title"}     # keep RAWG's spelling of the name
         if rawg_id not in (None, ""):
             if not cfg["RAWG_API_KEY"]:
                 raise ApiError("No RAWG_API_KEY is set, so games can only be added manually.", 503, "no_key")
@@ -407,7 +454,22 @@ def create_app(config=None):
         cur = get_db().execute(f"INSERT INTO games ({cols}) VALUES ({', '.join('?' * len(fields))})",
                                list(fields.values()))
         get_db().commit()
-        if app.config["HLTB_AUTO"]:
+        game_id = cur.lastrowid
+        if data.get("steam_cover") and fields.get("steam_appid") and not fields.get("cover"):
+            name = sources.steam_cover(fields["steam_appid"], covers_dir)
+            if name:
+                get_db().execute("UPDATE games SET cover=? WHERE id=?", (name, game_id))
+                get_db().commit()
+        try:
+            minutes = int(data.get("played_minutes") or 0)
+        except (TypeError, ValueError):
+            minutes = 0
+        if 0 < minutes < 10_000_000:
+            # A total brought over from elsewhere has no date, so it never distorts the monthly or yearly charts.
+            get_db().execute("INSERT INTO sessions (game_id, date, minutes, note, created_at) VALUES (?,?,?,?,?)",
+                             (game_id, None, minutes, str(data.get("played_note") or "Imported total")[:500], stamp))
+            get_db().commit()
+        if app.config["HLTB_AUTO"] and not data.get("skip_lookup"):
             hltb_in_background(cur.lastrowid, fields["title"])
         out = {"game": game_json(load_game(cur.lastrowid))}
         if warning:
@@ -449,12 +511,7 @@ def create_app(config=None):
         conn.execute("DELETE FROM sessions WHERE game_id=?", (game_id,))
         conn.execute("DELETE FROM games WHERE id=?", (game_id,))
         conn.commit()
-        cover = row["cover"]
-        if cover and not conn.execute("SELECT 1 FROM games WHERE cover=?", (cover,)).fetchone():
-            try:
-                os.remove(os.path.join(covers_dir, os.path.basename(cover)))
-            except OSError:
-                pass
+        ctx["drop_cover_file"](row["cover"])
         return jsonify({"deleted": game_id})
 
     @app.post("/api/games/<int:game_id>/timetobeat")
@@ -683,6 +740,11 @@ def create_app(config=None):
             "top_platforms": top("platforms", "platform"),
             "top_genres": top("genres"),
             "most_played": most_played,
+            **ctx["extra_stats"](games),
         })
 
+    ctx = {"cfg": cfg, "get_db": get_db, "ApiError": ApiError, "game_json": game_json, "load_game": load_game,
+           "update_game": update_game, "time_to_beat": time_to_beat, "loads": loads, "GAME_SQL": GAME_SQL,
+           "covers_dir": covers_dir, "db_path": db_path}
+    extras.register(app, ctx)
     return app

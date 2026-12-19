@@ -19,12 +19,31 @@
     completed: [["Replay", "playing", true]],
   };
 
+  // BASE and STATIC are empty/default on a normal install; they only change when the page is hosted elsewhere.
+  const BASE = window.GT_BASE || "";
+  const STATIC = window.GT_STATIC || "/static";
+  const PLACEHOLDER = `${STATIC}/placeholder.svg`;
+  const asset = (u) => (!u ? PLACEHOLDER : u.startsWith("/static/") ? STATIC + u.slice(7) : u.startsWith("/") ? BASE + u : u);
+  const store = {   // remembers small view choices in this browser; quietly does nothing if storage is blocked
+    get(k) { try { return window.localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { window.localStorage.setItem(k, v); } catch (e) { /* ignore */ } },
+  };
+  const SORTS = [["default", "Default order"], ["title", "Title A to Z"], ["user", "User score, highest"], ["mine", "My rating, highest"],
+    ["ttb", "Time to beat, shortest"], ["release_new", "Release date, newest"], ["release_old", "Release date, oldest"],
+    ["price", "Price paid, highest"], ["added", "Recently added"], ["played", "Most played"]];
+  const GROUPS = [["none", "No grouping"], ["platform", "Platform"], ["genre", "Genre"], ["year", "Release year"], ["completion", "Completion"]];
+  const COMPLETION = { main: "Main story", extras: "Main + extras", complete: "100%", abandoned: "Abandoned" };
+
   const state = {
-    tab: localStorage.getItem("gt.tab") || "playing",
+    tab: store.get("gt.tab") || "playing",
+    sort: store.get("gt.sort") || "default",
+    group: store.get("gt.group") || "none",
+    platform: "",
+    genre: "",
     filter: "",
     games: [],
     events: [],
-    config: { rawg_enabled: false, demo_mode: false, currency_symbol: "$" },
+    config: { rawg_enabled: false, demo_mode: false, currency_symbol: "$", auth_required: false, feed_token: null, steam_import: false },
   };
 
   // ------------------------------------------------------------ helpers --
@@ -61,18 +80,21 @@
 
   async function api(path, opts = {}) {
     const init = { method: opts.method || "GET", headers: {} };
-    if (opts.body !== undefined) {
+    if (opts.form) init.body = opts.form;
+    else if (opts.body !== undefined) {
       init.headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(opts.body);
     }
+    if (BASE) init.credentials = "include";
     let res;
     try {
-      res = await fetch(path, init);
+      res = await fetch(BASE + path, init);
     } catch (e) {
       throw new Error("Can't reach the Game Tracker server.");
     }
     let data = null;
     try { data = await res.json(); } catch (e) { /* not JSON */ }
+    if (res.status === 401 && data && data.code === "auth" && !opts.quiet) showLogin();
     if (!res.ok) {
       const err = new Error((data && data.error) || `Request failed (${res.status}).`);
       err.code = data && data.code;
@@ -135,12 +157,15 @@
   const scoreClass = (n) => (n >= 75 ? "hi" : n >= 50 ? "mid" : "lo");
 
   function progressBar(g) {
-    const main = g.time_to_beat && g.time_to_beat.main;
+    const t = g.time_to_beat || {};
+    // Aim at the time that matches how far I took the game, when HowLongToBeat has it.
+    const goal = g.completion === "extras" && t.extra ? ["main + extras", t.extra] : g.completion === "complete" && t.complete ? ["100%", t.complete] : ["main story", t.main];
+    const main = goal[1];
     if (!main && !g.played_minutes) return null;
     const played = g.played_minutes / 60;
     const pct = main ? Math.min(100, (played / main) * 100) : 0;
     const label = main
-      ? `${dur(g.played_minutes)} of ${hours(main)} main story`
+      ? `${dur(g.played_minutes)} of ${hours(main)} ${goal[0]}`
       : `${dur(g.played_minutes)} played`;
     return h("div", {},
       h("div", { class: "progress-label" }, h("span", { text: label }), main ? h("span", { text: `${Math.round(pct)}%` }) : null),
@@ -159,6 +184,8 @@
   const refresh = () => loadAll().catch(fail);
 
   function matches(g) {
+    if (state.platform && g.platform !== state.platform && !(g.platforms || []).includes(state.platform)) return false;
+    if (state.genre && !(g.genres || []).includes(state.genre)) return false;
     const q = state.filter.trim().toLowerCase();
     if (!q) return true;
     const hay = [g.title, g.platform, g.edition, g.notes, ...(g.genres || []), ...(g.platforms || [])].join(" ").toLowerCase();
@@ -167,6 +194,19 @@
 
   function sortGames(list, games) {
     const byTitle = (a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
+    // Games missing the value being sorted on always go last.
+    const by = (get, dir) => (a, b) => {
+      const x = get(a), y = get(b);
+      const xn = x === null || x === undefined || x === "", yn = y === null || y === undefined || y === "";
+      if (xn || yn) return (xn ? 1 : 0) - (yn ? 1 : 0) || byTitle(a, b);
+      return (x < y ? -1 : x > y ? 1 : 0) * dir || byTitle(a, b);
+    };
+    const chosen = {
+      title: byTitle, user: by((g) => g.user_score, -1), mine: by((g) => g.my_rating, -1),
+      ttb: by((g) => g.time_to_beat.main, 1), release_new: by((g) => g.release_date, -1), release_old: by((g) => g.release_date, 1),
+      price: by((g) => g.price_paid, -1), added: by((g) => g.created_at, -1), played: by((g) => g.played_minutes || null, -1),
+    }[state.sort];
+    if (chosen) return games.sort(chosen);
     if (list === "preorder") {
       // Soonest release first; games without a date go last.
       return games.sort((a, b) => (a.release_date || "9999").localeCompare(b.release_date || "9999") || byTitle(a, b));
@@ -180,7 +220,7 @@
     nav.replaceChildren();
     const mk = (id, label, count) => h("button", {
       class: "tab", type: "button", role: "tab", "data-tab": id, "aria-selected": String(state.tab === id),
-      onclick: () => { state.tab = id; localStorage.setItem("gt.tab", id); render(); },
+      onclick: () => { state.tab = id; state.platform = ""; state.genre = ""; store.set("gt.tab", id); render(); },
     }, label, count === undefined ? null : h("span", { class: "count", text: String(count) }));
     for (const l of LISTS) nav.append(mk(l.id, l.label, state.games.filter((g) => g.list === l.id).length));
     nav.append(mk("stats", "Stats"));
@@ -190,17 +230,74 @@
     if (state.tab !== "stats" && !LIST_LABEL[state.tab]) state.tab = "playing";
     renderTabs();
     const main = $("main");
-    if (state.tab === "stats") { renderStats(main); return; }
+    renderSoon();
+    if (state.tab === "stats") { renderToolbar(0); renderStats(main); return; }
     const games = sortGames(state.tab, state.games.filter((g) => g.list === state.tab && matches(g)));
+    renderToolbar(games.length);
     main.replaceChildren();
-    if (state.tab === "wishlist") { renderWishlist(main, games); return; }
+    const group = state.group === "completion" && state.tab !== "completed" ? "none" : state.group;
+    if (state.tab === "wishlist" && group === "none") { renderWishlist(main, games); return; }
     if (!games.length) { main.append(emptyBox()); return; }
-    main.append(h("div", { class: "grid" }, games.map(card)));
+    if (group === "none") { main.append(h("div", { class: "grid" }, games.map(card))); return; }
+    const key = (g) => (group === "platform" ? g.platform || g.platforms[0] || "No platform"
+      : group === "genre" ? g.genres[0] || "No genre"
+      : group === "year" ? (g.release_date || "").slice(0, 4) || "No release date"
+      : COMPLETION[g.completion] || "Not set");
+    const groups = new Map();
+    for (const g of games) { const k = key(g); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(g); }
+    const names = [...groups.keys()].sort((a, b) => (/^No[t ]/.test(a) - /^No[t ]/.test(b)) || (group === "year" ? b.localeCompare(a) : a.localeCompare(b)));
+    for (const name of names) {
+      main.append(h("section", { class: "event-block", "data-group": name },
+        h("div", { class: "section-head" }, h("h2", { text: name }), h("span", { class: "chip", text: `${groups.get(name).length}` })),
+        h("div", { class: "grid" }, groups.get(name).map(card))));
+    }
+  }
+
+  /** Sort, group and filter controls for the list being shown. */
+  function renderToolbar(shown) {
+    const bar = $("toolbar");
+    const inList = state.tab === "stats" ? [] : state.games.filter((g) => g.list === state.tab);
+    bar.hidden = !inList.length;
+    if (bar.hidden) { bar.replaceChildren(); return; }
+    const uniq = (lists) => [...new Set(lists.flat().filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    const platforms = uniq(inList.map((g) => [g.platform, ...(g.platforms || [])]));
+    const genres = uniq(inList.map((g) => g.genres || []));
+    const sel = (id, label, options, value, onchange) => h("label", { class: "tool" }, label,
+      h("select", { id, onchange: (ev) => onchange(ev.target.value) }, options.map(([v, t]) => h("option", { value: v, selected: v === value, text: t }))));
+    const groups = GROUPS.filter(([v]) => v !== "completion" || state.tab === "completed")
+      .map(([v, t]) => (v === "none" && state.tab === "wishlist" ? [v, "Event"] : [v, t]));
+    const active = state.platform || state.genre || state.filter.trim();
+    fill(bar,
+      sel("sort-select", "Sort", SORTS, state.sort, (v) => { state.sort = v; store.set("gt.sort", v); render(); }),
+      sel("group-select", "Group by", groups, groups.some(([v]) => v === state.group) ? state.group : "none", (v) => { state.group = v; store.set("gt.group", v); render(); }),
+      platforms.length ? sel("platform-select", "Platform", [["", "All platforms"], ...platforms.map((p) => [p, p])], state.platform, (v) => { state.platform = v; render(); }) : null,
+      genres.length ? sel("genre-select", "Genre", [["", "All genres"], ...genres.map((p) => [p, p])], state.genre, (v) => { state.genre = v; render(); }) : null,
+      h("div", { class: "tool-end" },
+        h("span", { class: "tool-count", id: "tool-count", text: active ? `${shown} of ${inList.length} shown` : `${inList.length} game${inList.length === 1 ? "" : "s"}` }),
+        active ? h("button", { class: "btn", type: "button", id: "clear-filters", onclick: () => { state.platform = ""; state.genre = ""; state.filter = ""; $("filter").value = ""; render(); } }, "Clear filters") : null,
+        state.tab === "backlog" ? h("button", { class: "btn btn-primary", type: "button", id: "pick-btn", onclick: () => openPicker() }, "What should I play?") : null));
+  }
+
+  /** Pre-orders and wishlist games coming out within 30 days (and pre-orders that came out this week). */
+  function renderSoon() {
+    const box = $("soon");
+    const rows = state.tab === "stats" ? [] : state.games
+      .filter((g) => (g.list === "preorder" || g.list === "wishlist") && g.release_date)
+      .map((g) => ({ g, n: daysUntil(g.release_date) }))
+      .filter((x) => x.n !== null && x.n <= 30 && x.n >= (x.g.list === "preorder" ? -7 : 0))
+      .sort((a, b) => a.n - b.n || a.g.title.localeCompare(b.g.title));
+    box.hidden = !rows.length;
+    if (box.hidden) { box.replaceChildren(); return; }
+    const when = (n) => (n < 0 ? "out now" : n === 0 ? "today" : n === 1 ? "tomorrow" : `in ${n} days`);
+    fill(box, h("strong", { text: "Releasing soon" }),
+      rows.slice(0, 8).map(({ g, n }) => h("button", { class: "soon-item" + (n <= 0 ? " now" : ""), type: "button", "data-id": g.id, onclick: () => openDetail(g.id),
+        title: `${niceDate(g.release_date)} · ${LIST_LABEL[g.list]}` }, h("b", { text: g.title }), h("span", { text: `${when(n)}${g.list === "wishlist" ? " · wishlist" : ""}` }))),
+      rows.length > 8 ? h("span", { class: "tool-count", text: `+${rows.length - 8} more` }) : null);
   }
 
   function emptyBox(small) {
     const total = state.games.filter((g) => g.list === state.tab).length;
-    const text = total && state.filter.trim()
+    const text = total && (state.filter.trim() || state.platform || state.genre)
       ? "No games match your filter."
       : `Nothing in ${LIST_LABEL[state.tab]} yet. Use “+ Add game” to get started.`;
     return h("div", { class: "empty" + (small ? " small" : ""), text });
@@ -300,8 +397,12 @@
     }
 
     const chips = [];
+    const mineChips = [];
+    if (g.my_rating !== null && g.my_rating !== undefined) mineChips.push(h("span", { class: "chip mine", title: "My rating (out of 10)", text: `Me ${Number(g.my_rating).toFixed(1).replace(/\.0$/, "")}` }));
+    if (g.completion && COMPLETION[g.completion]) mineChips.push(h("span", { class: "chip" + (g.completion === "abandoned" ? " dropped" : " finished"), text: COMPLETION[g.completion] }));
     const score = userChip(g) || criticChip(g);
     if (score) chips.push(score);
+    chips.push(...mineChips);
     for (const name of g.genres.slice(0, 3)) chips.push(h("span", { class: "chip", text: name }));
 
     const moves = (MOVES[g.list] || []).map(([label, target, primary]) => h("button", {
@@ -318,7 +419,7 @@
       onclick: open,
       onkeydown: (ev) => { if (ev.target === ev.currentTarget && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); open(); } },
     },
-      h("img", { class: "cover", src: g.cover_url, alt: "", loading: "lazy", onerror: (ev) => { if (!ev.target.dataset.fb) { ev.target.dataset.fb = "1"; ev.target.src = "/static/placeholder.svg"; } } }),
+      h("img", { class: "cover", src: asset(g.cover_url), alt: "", loading: "lazy", onerror: (ev) => { if (!ev.target.dataset.fb) { ev.target.dataset.fb = "1"; ev.target.src = PLACEHOLDER; } } }),
       h("div", { class: "card-body" },
         h("div", { class: "card-title" },
           h("h3", { text: g.title }),
@@ -408,7 +509,7 @@
           if (seq !== searchSeq) return;
           if (!data.results.length) { results.replaceChildren(h("p", { class: "hint", text: "No results. Try another spelling, or add it manually below." })); return; }
           results.replaceChildren(...data.results.map((r) => h("div", { class: "result" },
-            h("img", { src: r.cover_url || "/static/placeholder.svg", alt: "", loading: "lazy", referrerpolicy: "no-referrer" }),
+            h("img", { src: r.cover_url || PLACEHOLDER, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }),
             h("div", { class: "info" },
               h("b", { text: r.title }),
               h("span", { text: [r.release_date ? r.release_date.slice(0, 4) : "TBA", r.platforms.slice(0, 4).join(", "), r.metacritic ? `Metacritic ${r.metacritic}` : ""].filter(Boolean).join(" · ") })),
@@ -519,10 +620,15 @@
       genres: h("input", { type: "text", name: "genres", value: g.genres.join(", "), placeholder: "Comma separated" }),
       description: h("textarea", { name: "description", rows: "5" }),
       notes: h("textarea", { name: "notes", rows: "3", placeholder: "Your own notes" }),
+      my_rating: h("input", { type: "number", name: "my_rating", value: g.my_rating ?? "", min: "0", max: "10", step: "0.5", inputmode: "decimal", placeholder: "0 to 10" }),
+      completion: h("select", { name: "completion" }, h("option", { value: "", text: "Not set" }),
+        Object.entries(COMPLETION).map(([v, t]) => h("option", { value: v, selected: g.completion === v, text: t }))),
+      my_review: h("textarea", { name: "my_review", rows: "3", placeholder: "What did you think?" }),
       priority: h("input", { type: "checkbox", name: "priority" }),
     };
     f.description.value = g.description || "";
     f.notes.value = g.notes || "";
+    f.my_review.value = g.my_review || "";
     f.priority.checked = g.priority;
     let steamAppId = g.steam_appid;
     for (const el of Object.values(f)) { el.addEventListener("input", markDirty); el.addEventListener("change", markDirty); }
@@ -580,16 +686,16 @@
     const sessionList = h("ul", { class: "session-list", id: "session-list" });
     function drawPlay() {
       const total = sessions.reduce((n, s) => n + s.minutes, 0);
-      const bar = progressBar({ played_minutes: total, time_to_beat: g.time_to_beat });
+      const bar = progressBar({ played_minutes: total, time_to_beat: g.time_to_beat, completion: g.completion });
       fill(playBox, 
         h("div", { class: "meta" }, h("span", {}, "Total played ", h("strong", { id: "play-total", text: dur(total) })),
           h("span", { text: `${sessions.length} session${sessions.length === 1 ? "" : "s"}` })),
         bar || h("p", { class: "hint", text: "Log a session to start tracking progress." }));
       sessionList.replaceChildren(...sessions.map((s) => h("li", {},
-        h("span", { class: "when", text: niceDate(s.date) }),
+        h("span", { class: "when", text: s.date ? niceDate(s.date) : "No date" }),
         h("span", { class: "dur", text: dur(s.minutes) }),
         h("span", { class: "what", text: s.note || "" }),
-        h("button", { class: "btn btn-danger", type: "button", "aria-label": `Remove session from ${niceDate(s.date)}`, onclick: (ev) => busy(ev.currentTarget, async () => {
+        h("button", { class: "btn btn-danger", type: "button", "aria-label": `Remove session from ${s.date ? niceDate(s.date) : "an unknown date"}`, onclick: (ev) => busy(ev.currentTarget, async () => {
           await api(`/api/sessions/${s.id}`, { method: "DELETE" });
           sessions = sessions.filter((x) => x.id !== s.id);
           drawPlay();
@@ -618,6 +724,8 @@
         base_price: f.base_price.value === "" ? null : f.base_price.value,
         metacritic: f.metacritic.value === "" ? null : f.metacritic.value,
         user_score: f.user_score.value === "" ? null : f.user_score.value,
+        my_rating: f.my_rating.value === "" ? null : f.my_rating.value,
+        completion: f.completion.value || null, my_review: f.my_review.value,
         platforms: f.platforms.value, genres: f.genres.value,
         description: f.description.value, notes: f.notes.value, priority: f.priority.checked, steam_appid: steamAppId,
       };
@@ -644,16 +752,56 @@
       }
       scoreHint.textContent = r.message || "Updated from Metacritic.";
     }) }, "Refresh");
+    // --- cover art: upload a file or point at an image on the web (saved straight away) ---
+    const coverHint = h("p", { class: "hint", id: "cover-hint", text: "JPEG, PNG, GIF or WebP, up to 12 MB. Cover changes are saved straight away." });
+    const coverChanged = (r, message) => {
+      g = r.game;
+      $("detail-cover").dataset.fb = "";
+      $("detail-cover").src = asset(g.cover_url);
+      coverRemove.hidden = !g.cover;
+      coverHint.className = "hint ok"; coverHint.textContent = message;
+      refresh();
+    };
+    const coverFail = (e) => { coverHint.className = "hint err"; coverHint.textContent = e.message; };
+    const coverFile = h("input", { type: "file", id: "cover-file", accept: "image/jpeg,image/png,image/gif,image/webp", hidden: true, onchange: async (ev) => {
+      const file = ev.target.files[0];
+      if (!file) return;
+      const form = new FormData();
+      form.append("file", file);
+      ev.target.value = "";
+      if (file.size > 12 * 1024 * 1024) { coverFail(new Error("That image is larger than 12 MB.")); return; }
+      coverHint.className = "hint"; coverHint.textContent = "Uploading…";
+      try { coverChanged(await api(`/api/games/${g.id}/cover`, { method: "POST", form }), "Cover updated."); } catch (e) { coverFail(e); }
+    } });
+    const coverUrl = h("input", { type: "url", id: "cover-url", placeholder: "https://… image address", autocomplete: "off", "aria-label": "Image address" });
+    const coverUrlBtn = h("button", { class: "btn", type: "button", id: "cover-url-btn", onclick: (ev) => busy(ev.currentTarget, async () => {
+      const url = coverUrl.value.trim();
+      if (!url) { coverUrl.focus(); return; }
+      coverHint.className = "hint"; coverHint.textContent = "Fetching the image…";
+      try { coverChanged(await api(`/api/games/${g.id}/cover`, { method: "POST", body: { url } }), "Cover updated."); coverUrl.value = ""; } catch (e) { coverFail(e); }
+    }) }, "Use address");
+    const coverRemove = h("button", { class: "btn btn-danger", type: "button", id: "cover-remove", hidden: !g.cover, onclick: (ev) => busy(ev.currentTarget, async () => {
+      try { coverChanged(await api(`/api/games/${g.id}/cover`, { method: "DELETE" }), "Cover removed."); } catch (e) { coverFail(e); }
+    }) }, "Remove cover");
+    const coverTools = h("div", { class: "cover-tools" },
+      h("div", { class: "cover-row" },
+        h("button", { class: "btn", type: "button", id: "cover-upload", onclick: () => coverFile.click() }, "Upload cover"), coverFile,
+        h("div", { class: "inline grow" }, coverUrl, coverUrlBtn), coverRemove),
+      coverHint);
+
     const fact = (k, v) => (v === null || v === undefined || v === "" ? null : h("div", {}, h("dt", { text: k }), h("dd", {}, v)));
     const stamp = (s) => (s ? `${niceDate(s)}${s.length > 10 ? " " + s.slice(11, 16) : ""}` : null);
     const platformOptions = h("datalist", { id: "platform-options" },
       [...new Set([...g.platforms, "PC", "PlayStation 5", "Xbox Series S/X", "Nintendo Switch", "Nintendo Switch 2", "Steam Deck"])].map((p) => h("option", { value: p })));
 
     const body = [
-      h("img", { class: "big-cover", id: "detail-cover", src: g.cover_url, alt: `Cover art for ${g.title}`, onerror: (ev) => { if (!ev.target.dataset.fb) { ev.target.dataset.fb = "1"; ev.target.src = "/static/placeholder.svg"; } } }),
+      h("img", { class: "big-cover", id: "detail-cover", src: asset(g.cover_url), alt: `Cover art for ${g.title}`, onerror: (ev) => { if (!ev.target.dataset.fb) { ev.target.dataset.fb = "1"; ev.target.src = PLACEHOLDER; } } }),
+      coverTools,
       h("div", { class: "chips" },
         h("span", { class: "chip", text: LIST_LABEL[g.list] }),
         userChip(g, true), criticChip(g, true),
+        g.my_rating !== null && g.my_rating !== undefined ? h("span", { class: "chip mine", text: `My rating ${Number(g.my_rating).toFixed(1).replace(/\.0$/, "")}` }) : null,
+        g.completion && COMPLETION[g.completion] ? h("span", { class: "chip" + (g.completion === "abandoned" ? " dropped" : " finished"), text: COMPLETION[g.completion] }) : null,
         g.release_date ? h("span", { class: "chip", text: niceDate(g.release_date) }) : null,
         g.genres.map((n) => h("span", { class: "chip", text: n })),
         g.platforms.map((n) => h("span", { class: "chip", text: n }))),
@@ -669,6 +817,14 @@
           h("label", { class: "wide" }, "Note", sNote), h("div", { class: "wide" }, sBtn)),
         sessionList,
         h("p", { class: "hint", text: "Sessions are saved as soon as you log or remove them." })),
+
+      h("div", { class: "panel" },
+        h("h3", { text: "My rating and review" }),
+        h("div", { class: "form-grid" },
+          h("label", {}, "My rating (0 to 10)", f.my_rating),
+          h("label", {}, "How far I took it", f.completion),
+          h("label", { class: "full" }, "My review", f.my_review)),
+        h("p", { class: "hint", text: "Saved when you press Save." })),
 
       h("div", { class: "panel" },
         h("h3", { text: "Details" }),
@@ -759,7 +915,264 @@
             h("tbody", {}, s.most_played.map((r) => h("tr", {},
               h("td", { text: r.title }), h("td", { text: LIST_LABEL[r.list] || r.list }), h("td", { class: "num", text: dur(r.minutes) }),
               h("td", { class: "num", text: money(r.price_paid) }), h("td", { class: "num", text: r.cost_per_hour === null ? "—" : money(r.cost_per_hour) }))))))
-            : h("p", { class: "hint", text: "Log a play session on any game to fill this in." }))));
+            : h("p", { class: "hint", text: "Log a play session on any game to fill this in." }))),
+      ...statsExtras(s, tile, bars));
+  }
+
+  /** Year in review, how far finished games were taken, and my ratings next to Metacritic users'. */
+  function statsExtras(s, tile, bars) {
+    const years = s.years || [], rt = s.ratings || { rated: 0, rows: [] };
+    let year = years.length ? years[0].year : null;
+    const yearBox = h("div", { id: "year-body" });
+    const one = (n) => Number(n).toFixed(1).replace(/\.0$/, "");
+    const drawYear = () => {
+      const y = years.find((x) => x.year === year);
+      if (!y) { fill(yearBox, h("p", { class: "hint", text: "Nothing recorded yet. Finish a game or log a session and it shows up here." })); return; }
+      fill(yearBox,
+        h("div", { class: "tiles" },
+          tile("Games finished", String(y.completed), y.abandoned ? `${y.abandoned} abandoned` : "Moved to Completed this year"),
+          tile("Time played", dur(y.minutes), `${y.sessions} session${y.sessions === 1 ? "" : "s"} logged`),
+          tile("Games added", String(y.added), "To any list"),
+          tile("Spent", money(y.spent), "Owned games added this year")),
+        h("div", { class: "stat-grid" },
+          h("div", { class: "stat-box" }, h("h3", { text: "Finished" }),
+            y.finished.length ? h("ul", { class: "plain-list", id: "year-finished" }, y.finished.map((x) => h("li", {},
+              h("span", { text: x.title }), h("span", { class: "muted", text: niceDate(x.date) + (x.my_rating !== null && x.my_rating !== undefined ? ` · my rating ${one(x.my_rating)}` : "") }))))
+              : h("p", { class: "hint", text: "No games finished this year." })),
+          h("div", { class: "stat-box" }, h("h3", { text: "Most played" }), bars(y.top_games.map((x) => ({ name: x.title, value: x.minutes })), dur))));
+    };
+    const picker = years.length > 1 ? h("select", { id: "year-select", "aria-label": "Year", onchange: (ev) => { year = Number(ev.target.value); drawYear(); } },
+      years.map((y) => h("option", { value: y.year, text: String(y.year) }))) : null;
+    drawYear();
+    const sign = (d) => (d === null || d === undefined ? "—" : `${d > 0 ? "+" : ""}${one(d)}`);
+    return [
+      h("div", { class: "section-head stats-head" }, h("h2", { id: "year-title", text: years.length === 1 ? `${year} in review` : "Year in review" }), h("span", { class: "spacer" }), picker),
+      yearBox,
+      h("div", { class: "stat-grid" },
+        h("div", { class: "stat-box" }, h("h3", { text: "How far I took finished games" }),
+          h("div", { id: "completion-bars" }, bars((s.completion || []).filter((c) => c.count || c.key).map((c) => ({ name: c.name, value: c.count }))))),
+        h("div", { class: "stat-box" }, h("h3", { text: "My ratings" }),
+          rt.rated ? h("div", { id: "rating-summary" },
+            h("p", { class: "big-line" }, h("b", { text: one(rt.average_mine) }), ` average across ${rt.rated} rated game${rt.rated === 1 ? "" : "s"}`),
+            rt.compared ? h("p", { class: "hint", text: `On the ${rt.compared} with a Metacritic user score, I average ${one(rt.average_mine_compared)} and users average ${one(rt.average_users_compared)}.` })
+              : h("p", { class: "hint", text: "None of the rated games has a Metacritic user score to compare with yet." }))
+            : h("p", { class: "hint", text: "Rate a game in its details window to fill this in." })),
+        rt.rows.length ? h("div", { class: "stat-box full" }, h("h3", { text: "My ratings vs Metacritic users" }),
+          h("div", { class: "table-wrap" }, h("table", { id: "ratings-table" },
+            h("thead", {}, h("tr", {}, h("th", { text: "Game" }), h("th", { class: "num", text: "Me" }), h("th", { class: "num", text: "Users" }), h("th", { class: "num", text: "Difference" }))),
+            h("tbody", {}, rt.rows.map((r) => h("tr", {}, h("td", { text: r.title }), h("td", { class: "num", text: one(r.mine) }),
+              h("td", { class: "num", text: r.users === null ? "—" : Number(r.users).toFixed(1) }), h("td", { class: "num", text: sign(r.diff) }))))))) : null),
+    ];
+  }
+
+  // ------------------------------------------------------ backlog picker --
+  const TIME_CHOICES = [["any", "Any length", 0, Infinity], ["short", "Under 10 hours", 0, 10], ["mid", "10 to 25 hours", 10, 25], ["long", "25 to 50 hours", 25, 50], ["epic", "Over 50 hours", 50, Infinity]];
+  function openPicker() {
+    const dlg = $("picker-dialog");
+    let choice = "any", last = null, current = null;
+    const result = h("div", { id: "pick-result" });
+    const pool = () => {
+      const [, , lo, hi] = TIME_CHOICES.find((c) => c[0] === choice);
+      return state.games.filter((g) => g.list === "backlog" && (choice === "any" || (g.time_to_beat.main && g.time_to_beat.main >= lo && g.time_to_beat.main < hi)));
+    };
+    // Starred games and well-reviewed games come up more often, but anything can be drawn.
+    const weight = (g) => 1 + (g.priority ? 3 : 0) + (g.user_score !== null && g.user_score !== undefined ? g.user_score / 5 : g.metacritic ? g.metacritic / 50 : 1);
+    const draw = () => {
+      let games = pool();
+      if (games.length > 1 && last !== null) games = games.filter((g) => g.id !== last);
+      playBtn.disabled = !games.length; againBtn.disabled = games.length < 1;
+      if (!games.length) {
+        current = null;
+        fill(result, h("div", { class: "empty small", text: state.games.some((g) => g.list === "backlog") ? "No backlog game has a main-story time in that range. Games without a time estimate only appear under “Any length”." : "Your backlog is empty." }));
+        return;
+      }
+      let roll = Math.random() * games.reduce((n, g) => n + weight(g), 0);
+      current = games.find((g) => (roll -= weight(g)) <= 0) || games[games.length - 1];
+      last = current.id;
+      const why = [current.priority ? "starred" : null, current.user_score !== null && current.user_score !== undefined ? `user score ${Number(current.user_score).toFixed(1)}` : null,
+        current.time_to_beat.main ? `about ${hours(current.time_to_beat.main)} for the main story` : "no time estimate"].filter(Boolean).join(" · ");
+      fill(result, h("div", { class: "pick", "data-id": current.id },
+        h("img", { src: asset(current.cover_url), alt: "", onerror: (ev) => { if (!ev.target.dataset.fb) { ev.target.dataset.fb = "1"; ev.target.src = PLACEHOLDER; } } }),
+        h("div", {}, h("h3", { id: "pick-title", text: current.title }), h("p", { class: "hint", text: why }),
+          h("div", { class: "chips" }, current.genres.slice(0, 3).map((n) => h("span", { class: "chip", text: n })), current.platform ? h("span", { class: "chip", text: current.platform }) : null),
+          h("p", { class: "hint", text: `Drawn from ${pool().length} game${pool().length === 1 ? "" : "s"}.` }))));
+    };
+    const againBtn = h("button", { class: "btn", type: "button", id: "pick-again", onclick: draw }, "Pick another");
+    const playBtn = h("button", { class: "btn btn-primary", type: "button", id: "pick-play", onclick: (ev) => busy(ev.currentTarget, async () => {
+      if (!current) return;
+      await api(`/api/games/${current.id}/move`, { method: "POST", body: { list: "playing" } });
+      toast(`Moved “${current.title}” to Now Playing.`);
+      dlg.close();
+      await loadAll();
+    }) }, "Play this");
+    const time = h("select", { id: "pick-time", onchange: (ev) => { choice = ev.target.value; last = null; draw(); } }, TIME_CHOICES.map(([v, t]) => h("option", { value: v, text: t })));
+    const close = showDialog(dlg, "What should I play?", "picker-title", [h("label", {}, "How much time do you have for it?", time), result],
+      [h("button", { class: "btn left", type: "button", onclick: () => close() }, "Close"), againBtn, playBtn]);
+    draw();
+  }
+
+  // ---------------------------------------------------------------- tools --
+  const fullUrl = (path) => new URL(BASE + path, window.location.href).href;
+  async function copyText(text, input) {
+    try { await navigator.clipboard.writeText(text); toast("Copied."); } catch (e) {
+      input.select();
+      try { document.execCommand("copy"); toast("Copied."); } catch (e2) { toast("Select the address and copy it by hand.", true); }
+    }
+  }
+  function openTools() {
+    const dlg = $("tools-dialog");
+    const c = state.config;
+    const dl = (id, label, path) => h("a", { class: "btn", id, href: BASE + path, download: "" }, label);
+    const feed = (id, label, path, hint) => {
+      const url = fullUrl(path + (c.feed_token ? `?token=${encodeURIComponent(c.feed_token)}` : ""));
+      const input = h("input", { type: "text", id, readonly: true, value: url, onfocus: (ev) => ev.target.select() });
+      return h("div", { class: "feed" }, h("label", {}, label, h("div", { class: "inline" }, input,
+        h("button", { class: "btn", type: "button", onclick: () => copyText(url, input) }, "Copy"))), h("p", { class: "hint", text: hint }));
+    };
+    const close = showDialog(dlg, "Tools", "tools-title", [
+      h("div", { class: "panel" }, h("h3", { text: "Backup and export" }),
+        h("div", { class: "btn-row" }, dl("backup-link", "Download backup (.zip)", "/api/backup"), dl("csv-link", "Export CSV", "/api/export.csv"), dl("json-link", "Export JSON", "/api/export.json")),
+        h("p", { class: "hint", text: c.demo_mode ? "In demo mode these contain the demo games only." : "The backup holds the whole database and your cover images. To restore, stop the app, put gametracker.db and the covers folder back in the data folder, and start it again. CSV and JSON are for spreadsheets and other tools." })),
+      h("div", { class: "panel" }, h("h3", { text: "Import" }),
+        h("div", { class: "btn-row" },
+          h("button", { class: "btn", type: "button", id: "import-titles-btn", onclick: () => { dlg.close(); openImport("titles"); } }, "Paste a list of titles"),
+          h("button", { class: "btn", type: "button", id: "import-steam-btn", onclick: () => { dlg.close(); openImport("steam"); } }, "Steam library")),
+        h("p", { class: "hint", text: c.rawg_enabled ? "Pasted titles are matched against RAWG for cover art and details when there is a clear match." : "Without a RAWG API key, pasted titles are added by name only, with a placeholder cover." })),
+      h("div", { class: "panel" }, h("h3", { text: "Release reminders and Home Assistant" }),
+        feed("ics-url", "Calendar feed", "/calendar.ics", "Subscribe to this address in Google Calendar, Apple Calendar or Outlook to get release dates of pre-orders and wishlist games, with a reminder the day before."),
+        feed("ha-url", "Home Assistant sensor", "/api/ha", "Use this as the resource of a REST sensor. The README has a ready-made configuration."),
+        c.feed_token ? h("p", { class: "hint", text: "These addresses include a private token so calendar apps can read them without the password. Treat them like a password." }) : null),
+      h("div", { class: "panel" }, h("h3", { text: "About" }),
+        h("div", { class: "btn-row" },
+          h("button", { class: "btn", type: "button", id: "whatsnew-btn", onclick: () => { dlg.close(); openChangelog(); } }, "What’s new"),
+          c.auth_required ? h("button", { class: "btn btn-danger", type: "button", id: "signout-btn", onclick: (ev) => busy(ev.currentTarget, async () => {
+            await api("/api/logout", { method: "POST" });
+            dlg.close();
+            showLogin();
+          }) }, "Sign out") : null),
+        c.auth_required ? null : h("p", { class: "hint", text: "No password is set. Add APP_PASSWORD to the container’s environment to require one." })),
+    ], [h("button", { class: "btn", type: "button", onclick: () => close() }, "Close")]);
+  }
+
+  // --------------------------------------------------------------- import --
+  function openImport(mode) {
+    const dlg = $("import-dialog");
+    let running = false, stop = false;
+    const listSel = listSelect("backlog");
+    listSel.id = "import-list";
+    const status = h("div", { id: "import-status" });
+    const report = (done, total, counts, failed, finished) => fill(status,
+      h("div", { class: "progress" + (finished ? " done" : "") }, h("span", { style: `width:${total ? (done / total) * 100 : 0}%` })),
+      h("p", { class: "hint" + (finished ? " ok" : ""), id: "import-summary", text: `${finished ? (stop ? "Stopped. " : "Finished. ") : `Working on ${done + 1} of ${total}… `}${counts.added} added, ${counts.dupes} already in your lists, ${failed.length} failed.` }),
+      failed.length ? h("ul", { class: "plain-list" }, failed.slice(0, 30).map((x) => h("li", {}, h("span", { text: x.title }), h("span", { class: "muted", text: x.why })))) : null);
+    /** Adds the items one at a time so one bad title never stops the rest. */
+    const run = async (items, btn) => {
+      if (running || !items.length) return;
+      running = true; stop = false; btn.disabled = true; stopBtn.hidden = false;
+      const counts = { added: 0, dupes: 0 }, failed = [];
+      for (let i = 0; i < items.length && !stop; i++) {
+        report(i, items.length, counts, failed, false);
+        try {
+          const r = await api("/api/games", { method: "POST", body: { ...items[i], list: listSel.value, skip_duplicate: true, skip_lookup: true } });
+          if (r.duplicate) counts.dupes++; else counts.added++;
+        } catch (e) {
+          failed.push({ title: items[i].title, why: e.message });
+          if (e.code === "auth") break;
+        }
+      }
+      running = false; btn.disabled = false; stopBtn.hidden = true;
+      report(items.length, items.length, counts, failed, true);
+      refresh();
+    };
+    const stopBtn = h("button", { class: "btn btn-danger", type: "button", id: "import-stop", hidden: true, onclick: () => { stop = true; } }, "Stop");
+    let body, goBtn;
+    if (mode === "steam") {
+      const profile = h("input", { type: "text", id: "steam-profile", placeholder: "Steam ID, profile link or custom name", autocomplete: "off" });
+      const picks = h("div", { id: "steam-list" });
+      const hint = h("p", { class: "hint", id: "steam-hint", text: state.config.steam_import
+        ? "Your Steam profile’s game details must be set to public. Playtime comes across as one undated entry per game."
+        : "Steam import is off. Set STEAM_API_KEY (free from steamcommunity.com/dev/apikey) in the container’s environment and restart." });
+      let found = [];
+      const boxes = () => [...picks.querySelectorAll("input[type=checkbox]")];
+      const count = () => { goBtn.textContent = `Import ${boxes().filter((b) => b.checked).length} selected`; };
+      const loadBtn = h("button", { class: "btn", type: "button", id: "steam-load", disabled: !state.config.steam_import, onclick: (ev) => busy(ev.currentTarget, async () => {
+        hint.className = "hint"; hint.textContent = "Asking Steam…";
+        try {
+          found = (await api(`/api/import/steam?profile=${encodeURIComponent(profile.value.trim())}`)).games;
+        } catch (e) { hint.className = "hint err"; hint.textContent = e.message; return; }
+        const fresh = found.filter((x) => !x.already).length;
+        hint.className = "hint ok"; hint.textContent = `Found ${found.length} games, ${fresh} not in your lists yet.`;
+        const set = (fn) => { boxes().forEach((b) => { if (!b.disabled) b.checked = fn(found[Number(b.value)]); }); count(); };
+        fill(picks,
+          h("div", { class: "btn-row" },
+            h("button", { class: "btn", type: "button", onclick: () => set(() => true) }, "Select all"),
+            h("button", { class: "btn", type: "button", onclick: () => set((x) => x.minutes > 0) }, "Only played"),
+            h("button", { class: "btn", type: "button", onclick: () => set(() => false) }, "Select none")),
+          h("div", { class: "check-list" }, found.map((x, i) => h("label", { class: "check" + (x.already ? " off" : "") },
+            h("input", { type: "checkbox", value: String(i), checked: !x.already, disabled: x.already, onchange: count }),
+            h("span", { class: "grow", text: x.title }), h("span", { class: "muted", text: x.already ? "already added" : x.minutes ? dur(x.minutes) : "never played" })))));
+        count();
+      }) }, "Load library");
+      goBtn = h("button", { class: "btn btn-primary", type: "button", id: "import-go", onclick: (ev) => run(boxes().filter((b) => b.checked).map((b) => found[Number(b.value)]).map((x) => ({
+        title: x.title, steam_appid: x.appid, steam_cover: true, platform: "PC", played_minutes: x.minutes, played_note: "Imported from Steam" })), ev.currentTarget) }, "Import 0 selected");
+      body = [h("label", {}, "Steam profile", h("div", { class: "inline" }, profile, loadBtn)), hint, h("label", {}, "Add to", listSel), picks, status];
+    } else {
+      const box = h("textarea", { id: "import-text", rows: "10", placeholder: "One game per line, for example:\nHollow Knight\nDisco Elysium\nOuter Wilds" });
+      const titles = () => [...new Set(box.value.split(/\r?\n/).map((t) => t.trim()).filter(Boolean))].slice(0, 500);
+      const n = h("p", { class: "hint", id: "import-count", text: "Up to 500 titles at a time. Titles already in any list are skipped." });
+      box.addEventListener("input", () => { n.textContent = `${titles().length} title${titles().length === 1 ? "" : "s"} ready. Titles already in any list are skipped.`; });
+      goBtn = h("button", { class: "btn btn-primary", type: "button", id: "import-go", onclick: (ev) => run(titles().map((title) => ({ title, match: state.config.rawg_enabled })), ev.currentTarget) }, "Import");
+      body = [h("label", {}, "Game titles", box), n, h("label", {}, "Add to", listSel), status];
+    }
+    const close = showDialog(dlg, mode === "steam" ? "Import from Steam" : "Import a list of titles", "import-title", body,
+      [stopBtn, h("button", { class: "btn", type: "button", onclick: () => close() }, "Close"), goBtn],
+      () => !running || (confirm("Stop the import?") ? ((stop = true), true) : false));
+  }
+
+  // ----------------------------------------------------------- what's new --
+  async function openChangelog() {
+    const dlg = $("changelog-dialog");
+    const box = h("div", { id: "changelog-body" }, h("p", { class: "hint", text: "Loading…" }));
+    const close = showDialog(dlg, "What’s new", "changelog-title", [box], [h("button", { class: "btn", type: "button", onclick: () => close() }, "Close")]);
+    let c;
+    try { c = await api("/api/changelog"); } catch (e) { fill(box, h("p", { class: "hint err", text: e.message })); return; }
+    const entry = (e) => h("div", { class: "release" }, h("h4", {}, `Version ${e.version}`, e.date ? h("span", { class: "muted", text: ` · ${niceDate(e.date) || e.date}` }) : null),
+      h("ul", {}, e.items.map((t) => h("li", { text: t }))));
+    fill(box,
+      c.update_available ? h("div", { class: "panel", id: "changelog-newer" }, h("h3", { text: "In the update" }),
+        c.newer.length ? c.newer.map(entry) : h("p", { class: "hint", text: "A newer image is published. Its notes aren’t available here, so check the commit history on GitHub." }),
+        h("p", { class: "hint", text: "To update, pull the latest image and restart the container. Your data stays in the data folder." })) : null,
+      h("div", { class: "panel", id: "changelog-current" }, h("h3", { text: c.update_available ? "In this version" : "This version and earlier" }),
+        c.current.length ? c.current.map(entry) : h("p", { class: "hint", text: "No release notes are bundled with this build." })));
+  }
+
+  // ---------------------------------------------------------------- login --
+  let loginOpen = false;
+  function showLogin() {
+    if (loginOpen) return;
+    loginOpen = true;
+    document.querySelectorAll("dialog[open]").forEach((d) => d.close());
+    const dlg = $("login-dialog");
+    const pw = h("input", { type: "password", id: "login-password", autocomplete: "current-password", required: true });
+    const hint = h("p", { class: "hint", id: "login-hint", text: "This Game Tracker is password protected." });
+    const btn = h("button", { class: "btn btn-primary", type: "submit", id: "login-btn" }, "Sign in");
+    fill(dlg, h("form", { onsubmit: async (ev) => {
+      ev.preventDefault();
+      btn.disabled = true;
+      try {
+        await api("/api/login", { method: "POST", body: { password: pw.value }, quiet: true });
+        loginOpen = false;
+        dlg.close();
+        await start();
+      } catch (e) { hint.className = "hint err"; hint.textContent = e.message; pw.select(); } finally { btn.disabled = false; }
+    } },
+      h("div", { class: "modal-head" }, h("h2", { id: "login-title", text: "Sign in" })),
+      h("div", { class: "modal-body" }, h("label", {}, "Password", pw), hint),
+      h("div", { class: "modal-foot" }, btn)));
+    dlg.oncancel = (ev) => ev.preventDefault();
+    dlg.onclick = null;
+    dlg.showModal();
+    pw.focus();
   }
 
   // ------------------------------------------------------------- version --
@@ -768,30 +1181,37 @@
     try {
       const v = await api("/api/version");
       const when = v.build_date ? new Date(v.build_date) : null;
-      const kids = [h("span", {}, "Build ", v.repo && v.commit !== "dev"
+      const kids = [v.version ? h("button", { class: "linkish", type: "button", id: "version-link", title: "What’s new", onclick: openChangelog }, `Version ${v.version}`) : null, h("span", {}, "Build ", v.repo && v.commit !== "dev"
         ? h("a", { href: `https://github.com/${v.repo}/commit/${v.commit}`, target: "_blank", rel: "noopener" }, h("code", { text: v.short }))
         : h("code", { text: v.short }))];
       if (when && !isNaN(when)) kids.push(h("span", { text: `built ${when.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}` }));
       if (v.commit === "dev") kids.push(h("span", { text: "(local development build)" }));
       if (v.update_available) {
-        kids.push(h("a", { class: "badge badge-update", id: "update-badge", href: `https://github.com/${v.repo}/commits/main`, target: "_blank", rel: "noopener",
+        kids.push(h("button", { class: "badge badge-update", id: "update-badge", type: "button", onclick: openChangelog,
           title: `Newer image published${v.latest_date ? " on " + new Date(v.latest_date).toLocaleDateString() : ""}. Pull the latest image and redeploy.`,
           text: `Update available (${(v.latest_commit || "").slice(0, 7)})` }));
       } else if (v.check === "ok") kids.push(h("span", { text: "· up to date" }));
       else if (v.check === "failed") kids.push(h("span", { title: v.error || "", text: "· update check unavailable" }));
-      box.replaceChildren(...kids);
+      fill(box, kids);
     } catch (e) { box.textContent = "Version unavailable"; }
   }
 
   // ---------------------------------------------------------------- boot --
-  async function boot() {
-    $("add-btn").addEventListener("click", openAdd);
-    $("filter").addEventListener("input", (ev) => { state.filter = ev.target.value; if (state.tab !== "stats") render(); });
-    try { state.config = await api("/api/config"); } catch (e) { fail(e); }
+  async function start() {
+    try { state.config = await api("/api/config"); } catch (e) { if (e.code === "auth") return; fail(e); }
     $("demo-badge").hidden = !state.config.demo_mode;
     $("demo-note").hidden = !state.config.demo_mode;
     await refresh();
     loadVersion();
+  }
+  async function boot() {
+    $("add-btn").addEventListener("click", openAdd);
+    $("tools-btn").addEventListener("click", openTools);
+    $("filter").addEventListener("input", (ev) => { state.filter = ev.target.value; if (state.tab !== "stats") render(); });
+    let auth = { required: false, signed_in: true };
+    try { auth = await api("/api/auth"); } catch (e) { /* older server or offline: carry on and let the next call report it */ }
+    if (auth.required && !auth.signed_in) { showLogin(); return; }
+    await start();
   }
   boot();
 })();

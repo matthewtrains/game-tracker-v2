@@ -210,7 +210,58 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 .toast { background: var(--surface-3); border: 1px solid #3b4660; padding: 12px 16px; border-radius: 10px; max-width: 480px; box-shadow: 0 8px 24px rgba(0,0,0,.45); pointer-events: auto; }
 .toast.err { border-color: #6b2f3b; background: #3a1f27; }
 
+/* ---------- toolbar, releasing soon, tools ---------- */
+.soon {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap); margin: 16px clamp(16px, 3vw, 40px) 0; padding: 12px 16px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.soon > strong { margin-right: 4px; }
+.soon-item {
+  min-height: var(--btn-h); padding: 4px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2);
+  color: var(--text); font: inherit; cursor: pointer; display: inline-flex; flex-direction: column; justify-content: center; text-align: left; max-width: 100%;
+}
+.soon-item:hover { background: var(--surface-3); }
+.soon-item b { font-size: 14.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
+.soon-item span { font-size: 12.5px; color: var(--muted); }
+.soon-item.now { border-color: #23624c; } .soon-item.now span { color: var(--good); }
+.toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--gap) 16px; padding: 16px clamp(16px, 3vw, 40px) 0; width: 100%; max-width: 1800px; margin: 0 auto; }
+.tool { flex: 0 1 210px; min-width: 150px; }
+.tool-end { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap); margin-left: auto; min-height: var(--btn-h); }
+.tool-count, .muted { color: var(--muted); font-size: 14px; }
+.chip.mine { color: #cdd7ff; border-color: #3f4f8f; background: #1c2440; font-weight: 700; }
+.chip.finished { color: var(--good); border-color: #23624c; }
+.chip.dropped { color: var(--bad); border-color: #6b2f3b; }
+.btn-row { display: flex; flex-wrap: wrap; gap: var(--gap); }
+a.btn { text-decoration: none; }
+.cover-tools { display: flex; flex-direction: column; }
+.cover-row { display: flex; flex-wrap: wrap; gap: var(--gap); align-items: center; }
+.grow { flex: 1 1 240px; min-width: 0; }
+.feed + .feed { margin-top: 4px; }
+.plain-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.plain-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 16px; padding: 10px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.plain-list li:last-child { border-bottom: 0; }
+.stats-head { margin-top: 36px; }
+.stats-head select { width: auto; min-width: 120px; }
+#year-body + .stat-grid { margin-top: 22px; }
+.big-line { margin: 0; color: var(--muted); } .big-line b { font-size: 28px; color: var(--text); margin-right: 6px; }
+.pick { display: flex; gap: 16px; align-items: flex-start; }
+.pick img { width: 180px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 10px; background: #10141d; flex: none; }
+.pick h3 { font-size: 20px; overflow-wrap: anywhere; }
+.pick .chips { margin: 10px 0 0; }
+.check-list { max-height: 340px; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; padding: 4px 12px; margin-top: 12px; background: #10141d; }
+.check-list .check { border-bottom: 1px solid var(--border); font-weight: 500; } .check-list .check:last-child { border-bottom: 0; }
+.check-list .check.off { color: var(--muted); }
+.check-list .grow { flex: 1; overflow-wrap: anywhere; }
+.release h4 { font-size: 15.5px; } .release ul { margin: 8px 0 0; padding-left: 20px; color: #cfd5e4; } .release li { margin: 4px 0; }
+.linkish { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; min-height: 24px; }
+button.badge { cursor: pointer; font-family: inherit; min-height: 28px; }
+
 @media (max-width: 720px) {
+  .tool { flex: 1 1 calc(50% - 8px); min-width: 0; }
+  .tool-end { margin-left: 0; flex: 1 1 100%; }
+  .tool-end .btn { flex: 1 1 auto; }
+  .pick { flex-direction: column; } .pick img { width: 100%; }
+  .btn-row .btn { flex: 1 1 auto; }
   .top-actions { flex-basis: 100%; }
   .top-actions input { max-width: none; }
   dialog.modal { width: 100vw; max-width: 100vw; max-height: 100dvh; height: 100dvh; border-radius: 0; border: 0; margin: 0; }

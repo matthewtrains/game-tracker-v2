@@ -53,6 +53,9 @@ SCHEMA = {
         ("mc_slug", "TEXT"),
         ("mc_status", "TEXT"),
         ("mc_checked_at", "TEXT"),
+        ("my_rating", "REAL"),          # my own score, 0-10
+        ("my_review", "TEXT"),
+        ("completion", "TEXT"),         # main | extras | complete | abandoned
         ("created_at", "TEXT"),
         ("updated_at", "TEXT"),
         ("completed_at", "TEXT"),
@@ -80,6 +83,21 @@ def connect(path):
     return conn
 
 
+KEEP_BACKUPS = 5
+
+
+def prune_backups(path, keep=KEEP_BACKUPS):
+    """Keep only the newest few pre-upgrade copies so they don't pile up in the data folder."""
+    import glob
+    old = sorted(glob.glob(f"{glob.escape(path)}.pre-upgrade-*.bak"))[:-keep]
+    for f in old:
+        try:
+            os.remove(f)
+        except OSError:
+            pass
+    return len(old)
+
+
 def migrate(path, schema=None, backup=True):
     """Create/upgrade the database at `path`. Returns a list of changes made."""
     schema = schema or SCHEMA
@@ -105,6 +123,7 @@ def migrate(path, schema=None, backup=True):
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
             conn.commit()
             shutil.copy2(path, f"{path}.pre-upgrade-{stamp}.bak")
+            prune_backups(path)
         for label, sql in pending:
             conn.execute(sql)
             changes.append(label)

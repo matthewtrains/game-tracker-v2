@@ -6,8 +6,10 @@ turns into a SourceError (or a "not found" result), never an unhandled crash.
 """
 import concurrent.futures
 import difflib
+import ipaddress
 import os
 import re
+import socket
 from urllib.parse import urlparse
 
 import requests
@@ -294,3 +296,168 @@ def metacritic_lookup(title):
     if score is None:
         out["message"] = "Metacritic has no user score for this game yet."
     return out
+
+
+# ------------------------------------------------- RAWG title matching ----
+def rawg_best_match(title, key):
+    """RAWG id of the search result whose name clearly matches `title`, or None."""
+    ranked = sorted(((_steam_score(title, r.get("title")), r) for r in rawg_search(title, key)),
+                    key=lambda t: t[0], reverse=True)
+    if ranked and ranked[0][0] >= 0.85 and ranked[0][1].get("rawg_id"):
+        return ranked[0][1]["rawg_id"]
+    return None
+
+
+# ------------------------------------------------------- cover images ----
+IMAGE_EXTS = {"jpeg": ".jpg", "png": ".png", "gif": ".gif", "webp": ".webp"}
+
+
+def sniff_image(data):
+    """File extension for JPEG/PNG/GIF/WebP data, judged by its first bytes. None for anything else."""
+    if data[:3] == b"\xff\xd8\xff":
+        return ".jpg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return ".png"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return ".gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    return None
+
+
+def _public_host(host):
+    """True only if every address the host resolves to is a public internet address."""
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except (socket.gaierror, UnicodeError):
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        except ValueError:
+            return False
+        if not ip.is_global:
+            return False
+    return True
+
+
+def fetch_image(url, max_bytes=MAX_COVER_BYTES):
+    """Download an image from a public http(s) URL. Returns (bytes, extension).
+
+    Addresses on the local network are refused, so this can't be used to reach
+    other services on the server's LAN. Raises SourceError with a readable message.
+    """
+    for _ in range(4):  # follow a few redirects by hand, checking each hop
+        try:
+            p = urlparse(url)
+        except ValueError:
+            raise SourceError("That does not look like a web address.")
+        if p.scheme not in ("http", "https") or not p.hostname:
+            raise SourceError("The image address must start with http:// or https://.")
+        if not _public_host(p.hostname):
+            raise SourceError("That address is not on the public internet, so it was not fetched.")
+        try:
+            r = requests.get(url, headers=MC_UA, timeout=20, stream=True, allow_redirects=False)
+        except requests.RequestException as e:
+            raise SourceError(f"Could not download the image ({e.__class__.__name__}).")
+        if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
+            url = requests.compat.urljoin(url, r.headers["Location"])
+            r.close()
+            continue
+        if r.status_code != 200:
+            raise SourceError(f"The image server answered HTTP {r.status_code}.")
+        data = b""
+        try:
+            for chunk in r.iter_content(65536):
+                data += chunk
+                if len(data) > max_bytes:
+                    raise SourceError("That image is larger than 12 MB.")
+        except requests.RequestException as e:
+            raise SourceError(f"Could not download the image ({e.__class__.__name__}).")
+        ext = sniff_image(data)
+        if not ext:
+            raise SourceError("That address did not return a JPEG, PNG, GIF or WebP image.")
+        return data, ext
+    raise SourceError("Too many redirects.")
+
+
+def save_cover(data, ext, covers_dir, stem):
+    os.makedirs(covers_dir, exist_ok=True)
+    name = f"{stem}{ext}"
+    tmp = os.path.join(covers_dir, name + ".part")
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, os.path.join(covers_dir, name))
+    return name
+
+
+# -------------------------------------------------------- Steam library ----
+STEAM_API = "https://api.steampowered.com"
+
+
+def steam_cover(appid, covers_dir):
+    """Save the Steam store header image for an app. Returns the file name or None. Never raises."""
+    try:
+        appid = int(appid)
+        urls = [f"https://cdn.akamai.steamstatic.com/steam/apps/{appid}/header.jpg"]
+        for i in range(2):
+            if i == 1:  # newer games use hashed image paths; ask the store where the header lives
+                d = requests.get("https://store.steampowered.com/api/appdetails",
+                                 params={"appids": appid, "filters": "basic"}, headers=UA, timeout=12).json()
+                img = ((d.get(str(appid)) or {}).get("data") or {}).get("header_image")
+                host = (urlparse(img).hostname or "").lower() if img else ""
+                if not img or not (host.endswith(".steamstatic.com") or host.endswith(".akamaihd.net")):
+                    return None
+                urls.append(img)
+            r = requests.get(urls[i], headers=UA, timeout=15)
+            ext = sniff_image(r.content) if r.status_code == 200 and len(r.content) <= MAX_COVER_BYTES else None
+            if ext:
+                return save_cover(r.content, ext, covers_dir, f"steam-{appid}")
+    except (requests.RequestException, ValueError, TypeError, AttributeError, OSError):
+        pass
+    return None
+
+
+def _steam_api(path, key, **params):
+    try:
+        r = requests.get(f"{STEAM_API}{path}", params={"key": key, "format": "json", **params}, headers=UA, timeout=20)
+    except requests.RequestException as e:
+        raise SourceError(f"Could not reach Steam ({e.__class__.__name__}).")
+    if r.status_code in (401, 403):
+        raise SourceError("Steam rejected the API key. Check STEAM_API_KEY.")
+    if r.status_code != 200:
+        raise SourceError(f"Steam returned HTTP {r.status_code}.")
+    try:
+        return r.json().get("response") or {}
+    except (ValueError, AttributeError):
+        raise SourceError("Steam returned an unreadable response.")
+
+
+def steam_library(profile, key):
+    """Owned games of a Steam profile: [{"appid", "title", "minutes"}], most played first.
+
+    `profile` may be a 17-digit SteamID64, a profile URL, or a custom URL name.
+    """
+    profile = (profile or "").strip()
+    m = re.search(r"(?<!\d)(7656\d{13})(?!\d)", profile)
+    if m:
+        steamid = m.group(1)
+    else:
+        v = re.search(r"/id/([^/?#]+)", profile)
+        vanity = v.group(1) if v else profile.strip("/")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{2,64}", vanity or ""):
+            raise SourceError("Enter a 17-digit Steam ID, a profile link, or your custom profile name.")
+        res = _steam_api("/ISteamUser/ResolveVanityURL/v1/", key, vanityurl=vanity)
+        steamid = res.get("steamid")
+        if not steamid:
+            raise SourceError("Steam has no profile with that name.")
+    res = _steam_api("/IPlayerService/GetOwnedGames/v1/", key, steamid=steamid,
+                     include_appinfo=1, include_played_free_games=1)
+    games = res.get("games")
+    if games is None:
+        raise SourceError("Steam returned no games. The profile's game details are probably set to private.")
+    out = [{"appid": g.get("appid"), "title": (g.get("name") or "").strip(), "minutes": int(g.get("playtime_forever") or 0)}
+           for g in games if g.get("appid") and (g.get("name") or "").strip()]
+    return sorted(out, key=lambda g: (-g["minutes"], g["title"].lower()))

@@ -11,3 +11,4 @@ data
 *.db
 *.md
 docker-compose.yml
+!CHANGELOG.md

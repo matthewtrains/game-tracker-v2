@@ -13,6 +13,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY gametracker ./gametracker
+COPY CHANGELOG.md ./CHANGELOG.md
 
 # Baked in by the GitHub Actions build; shown in the footer and used for the update check.
 ARG APP_COMMIT=dev

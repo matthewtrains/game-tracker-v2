@@ -17,6 +17,7 @@
   </div>
   <div class="top-actions">
     <input id="filter" type="search" placeholder="Filter games…" aria-label="Filter games" autocomplete="off">
+    <button id="tools-btn" class="btn" type="button">Tools</button>
     <button id="add-btn" class="btn btn-primary" type="button">+ Add game</button>
   </div>
 </header>
@@ -26,6 +27,9 @@
 </div>
 
 <nav id="tabs" class="tabs" role="tablist" aria-label="Lists"></nav>
+
+<div id="soon" class="soon" hidden></div>
+<div id="toolbar" class="toolbar" hidden></div>
 
 <main id="main" aria-live="polite"></main>
 
@@ -43,6 +47,11 @@
 <dialog id="add-dialog" class="modal" aria-labelledby="add-title"></dialog>
 <dialog id="detail-dialog" class="modal modal-wide" aria-labelledby="detail-title"></dialog>
 <dialog id="event-dialog" class="modal modal-narrow" aria-labelledby="event-title"></dialog>
+<dialog id="tools-dialog" class="modal" aria-labelledby="tools-title"></dialog>
+<dialog id="import-dialog" class="modal" aria-labelledby="import-title"></dialog>
+<dialog id="picker-dialog" class="modal modal-narrow" aria-labelledby="picker-title"></dialog>
+<dialog id="changelog-dialog" class="modal" aria-labelledby="changelog-title"></dialog>
+<dialog id="login-dialog" class="modal modal-narrow" aria-labelledby="login-title"></dialog>
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 
 <script src="/static/app.js"></script>

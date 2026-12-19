@@ -4,7 +4,7 @@
 #   left  = a folder on your server (change this to your own dataset/folder)
 #   right = /data inside the container (do not change)
 #
-# Secrets: put RAWG_API_KEY in a .env file next to this file (see .env.example),
+# Secrets: put RAWG_API_KEY (and APP_PASSWORD / STEAM_API_KEY if you use them) in a .env file next to this file (see .env.example),
 # or type it into the TrueNAS app form. Never commit it.
 
 services:
@@ -19,6 +19,10 @@ services:
       RAWG_API_KEY: ${RAWG_API_KEY:-}
       # "true" shows five fictional games from a throwaway database. Your real data is never touched.
       DEMO_MODE: ${DEMO_MODE:-false}
+      # Optional password for the web page. Empty = no login (the default).
+      APP_PASSWORD: ${APP_PASSWORD:-}
+      # Optional. Enables "Import from Steam". Free key from https://steamcommunity.com/dev/apikey
+      STEAM_API_KEY: ${STEAM_API_KEY:-}
       # Used for "today", the 30-day window and the monthly chart.
       TZ: ${TZ:-America/New_York}
     volumes:

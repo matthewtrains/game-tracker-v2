@@ -75,4 +75,16 @@ for _ in $(seq 1 30); do
   sleep 2
 done
 test "$status" = "healthy"
+curl -fsS "$B/api/backup" -o "$DATA/../gt-backup.zip" && python3 -c "import zipfile,sys; assert 'gametracker.db' in zipfile.ZipFile(sys.argv[1]).namelist()" "$DATA/../gt-backup.zip"
+curl -fsS "$B/calendar.ics" | grep -q "BEGIN:VCALENDAR"
+curl -fsS "$B/api/changelog" | json "d['version']" | grep -q '^[0-9]'
+
+echo "== 6. password on: locked without sign-in, health check still open, sign-in works"
+start -e APP_PASSWORD=smoke-secret
+test "$(curl -s -o /dev/null -w '%{http_code}' "$B/api/games")" = "401"
+test "$(curl -s -o /dev/null -w '%{http_code}' "$B/calendar.ics")" = "401"
+test "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$B/api/login" -H 'Content-Type: application/json' -d '{"password":"nope"}')" = "401"
+JAR="$(mktemp)"
+curl -fsS -c "$JAR" -X POST "$B/api/login" -H 'Content-Type: application/json' -d '{"password":"smoke-secret"}' >/dev/null
+test "$(curl -fsS -b "$JAR" "$B/api/games" | json "[g['title'] for g in d['games']]")" = "['Smoke Test Game']"
 echo "Smoke test passed."

@@ -17,7 +17,17 @@ A small self-hosted web app for keeping track of the games you are playing, plan
 - Playtime log: sessions with date, duration and note, a running total, and a progress bar against the main-story time.
 - Price paid, with a "Get base price" button that looks up the regular list price on the [Steam](https://store.steampowered.com/) store. Steam/PC games only. Nothing is saved until you press Save.
 - Stats tab: games per list, money spent, average price, savings against base price, pre-orders committed, playtime totals, six-month chart, hours left in the backlog, top platforms and genres, most played with cost per hour.
-- Footer shows the build (commit and date) and an "Update available" badge when a newer image has been published.
+- My rating (0 to 10), a short review and a completion status (main story, main + extras, 100%, abandoned) for every game.
+- Sort, group and filter each list: by title, scores, time to beat, release date, price, date added or playtime; grouped by platform, genre or release year.
+- "What should I play?" picks a backlog game for the time you have. Starred and well-reviewed games come up more often.
+- "Releasing soon" strip for pre-orders and wishlist games due within 30 days, plus a calendar feed (`/calendar.ics`) you can subscribe to.
+- Upload your own cover art, or paste an image address.
+- Bulk import: paste a list of titles, or bring in a Steam library with its playtime (needs a Steam API key).
+- Backup (zip of the database and covers) and CSV/JSON export from the Tools menu.
+- Year in review, completion breakdown and "my ratings vs users" in the Stats tab.
+- Home Assistant endpoint (`/api/ha`) for a REST sensor.
+- Optional password, off by default.
+- Footer shows the version and build, a "What's new" list, and an "Update available" badge with the release notes when a newer image has been published.
 - Demo mode with five fictional games, kept completely apart from your real data.
 
 ## Quick start (Docker Compose)
@@ -82,6 +92,8 @@ Other things worth knowing on TrueNAS:
 | --- | --- | --- |
 | `RAWG_API_KEY` | empty | Enables online search, details and cover art. Empty means manual adding only. |
 | `DEMO_MODE` | `false` | `true` shows five fictional games from a temporary database. |
+| `APP_PASSWORD` | empty | Set it to require a password to open the app. Empty means no login. |
+| `STEAM_API_KEY` | empty | Enables "Import from Steam". Free from <https://steamcommunity.com/dev/apikey>. |
 | `TZ` | `America/New_York` in the compose file, UTC otherwise | Time zone for "today", the 30-day window and the monthly chart. |
 | `STEAM_COUNTRY` | `US` | Two-letter country code for Steam prices, for example `GB` or `DE`. |
 | `CURRENCY_SYMBOL` | `$` | Symbol shown in front of prices. |
@@ -97,7 +109,48 @@ Everything is stored in the folder mapped to `/data`:
 ```
 
 - Upgrades: on start-up the app compares the database with the layout the new version expects and adds any missing tables or columns. Existing rows are never rewritten or removed. Before it changes an existing database it saves a copy next to it, named `gametracker.db.pre-upgrade-<date>.bak`. You can delete old copies once you are happy with an upgrade.
-- Backup: stop the container (or take a dataset snapshot) and copy the folder.
+- Backup: Tools > "Download backup" gives you a zip with the database and the covers folder. Copying the data folder while the container is stopped (or a dataset snapshot) works too.
+- Restore: stop the container, put `gametracker.db` and the `covers` folder from the zip into the data folder, and start the container again. There is no restore button in the app.
+- Export: Tools > "Export CSV" or "Export JSON" for spreadsheets and other tools.
+
+## Release reminders (calendar)
+
+Tools shows the address of a calendar feed with the release dates of your pre-orders and dated wishlist games, each with a reminder the day before. Add it in Google Calendar ("From URL"), Apple Calendar ("New Calendar Subscription") or Outlook ("Subscribe from web"). The calendar app must be able to reach your server, so Google Calendar only works if the app is reachable from the internet; apps on your own devices work on the home network. When a password is set, the address contains a private token; treat it like a password.
+
+## Home Assistant
+
+`/api/ha` returns a small JSON summary: `next_release_title`, `next_release_days`, `upcoming`, `now_playing`, `current_game`, `last_played`, `hours_last_7_days`, `hours_last_30_days`, `hours_total`, `backlog_hours_left` and `counts`. Example for `configuration.yaml` (copy the exact address from Tools; add `?token=...` if you set a password):
+
+```yaml
+rest:
+  - resource: http://YOUR-SERVER:8080/api/ha
+    scan_interval: 900
+    sensor:
+      - name: "Next game release"
+        value_template: "{{ value_json.next_release_title or 'Nothing scheduled' }}"
+        json_attributes:
+          - next_release
+          - upcoming
+      - name: "Days until next game release"
+        value_template: "{{ value_json.next_release_days }}"
+        unit_of_measurement: "d"
+      - name: "Now playing"
+        value_template: "{{ value_json.current_game or 'Nothing' }}"
+        json_attributes:
+          - now_playing
+          - last_played
+      - name: "Game hours this week"
+        value_template: "{{ value_json.hours_last_7_days }}"
+        unit_of_measurement: "h"
+      - name: "Backlog hours left"
+        value_template: "{{ value_json.backlog_hours_left }}"
+        unit_of_measurement: "h"
+```
+
+## Importing games
+
+- Paste a list: Tools > "Paste a list of titles", one game per line. With a RAWG key, each title is matched and gets cover art and details when there is a clear match; otherwise it is added by name. Titles already in any list are skipped.
+- Steam: set `STEAM_API_KEY`, restart, then Tools > "Steam library". Enter your 17-digit Steam ID, profile link or custom profile name. Your profile's game details must be public. Pick the games you want; playtime comes across as one undated entry per game and the cover comes from Steam.
 
 ### Coming from the earlier `game-tracker` app
 
@@ -127,7 +180,9 @@ Game Tracker is not affiliated with or endorsed by RAWG, HowLongToBeat, Valve/St
 
 ## Security
 
-There is no login. Anyone who can reach the page can change your lists, so keep it on your home network or put it behind a reverse proxy or VPN that handles sign-in. Do not expose it directly to the internet.
+By default there is no login: anyone who can reach the page can change your lists. Set `APP_PASSWORD` to require a password. It is a single shared password with a sign-in cookie that lasts 30 days, and five wrong attempts lock that address out for a minute. That is fine for a home network, but it is not a substitute for HTTPS: if you expose the app to the internet, put it behind a reverse proxy or VPN with TLS.
+
+Cover images fetched from an address you paste are only downloaded from public internet addresses, never from your local network.
 
 Your RAWG key stays on the server; it is never sent to the browser.
 
