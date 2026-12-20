@@ -283,3 +283,92 @@ button.badge { cursor: pointer; font-family: inherit; min-height: 28px; }
   .result img { width: 84px; }
   .hbar { grid-template-columns: minmax(70px, 110px) 1fr 52px; }
 }
+
+/* ---------- 1.6.0: undo toast, trash, backups, source health, purchase ---------- */
+.toast.has-action { display: flex; align-items: center; gap: 16px; }
+.toast.has-action span { flex: 1; overflow-wrap: anywhere; }
+.toast-action { flex: none; }
+.label { display: block; font-size: 14px; color: var(--muted); font-weight: 600; margin-bottom: 6px; }
+.trash-list li, #backup-list li { align-items: center; }
+.health-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; }
+.health-list li > .hint { grid-column: 1 / -1; margin: 0; }
+.health-name { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.health-when { text-align: right; font-size: 13.5px; }
+.dot { width: 12px; height: 12px; border-radius: 50%; flex: none; background: var(--muted); }
+.dot.ok { background: var(--good); }
+.dot.degraded { background: var(--warn); }
+.dot.down { background: var(--bad); }
+.dot.unknown, .dot.off { background: var(--surface-3); border: 1px solid #4a5570; }
+[data-tools] { position: relative; }
+.warn-dot::after {
+  content: ""; position: absolute; top: 6px; right: 6px; width: 10px; height: 10px; border-radius: 50%;
+  background: var(--warn); box-shadow: 0 0 0 2px var(--bg);
+}
+.banner.offline { background: #1c2440; border-color: #3f4f8f; color: #cdd7ff; }
+.months-12 { grid-template-columns: repeat(12, 1fr); gap: 6px; }
+.months-12 .month { font-size: 12px; } .months-12 .month b { font-size: 12px; }
+.tab-short, .tab-tools { display: none; }
+.filter-sheet { display: flex; flex-direction: column; gap: 16px; }
+.filter-sheet .tool { flex: none; min-width: 0; width: 100%; }
+
+/* ---------- phones (up to 700px): bottom tab bar, filters sheet, bottom-sheet windows ---------- */
+@media (max-width: 700px) {
+  body { padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
+  input, select, textarea { font-size: 16px; }
+  .top {
+    gap: 10px; padding: calc(10px + env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 8px max(16px, env(safe-area-inset-left));
+  }
+  .brand { gap: 10px; } .brand img { width: 28px; height: 28px; } .brand h1 { font-size: 19px; }
+  .top-actions { gap: 10px; }
+  #tools-btn { display: none; }
+  .banner, .soon { margin-left: max(16px, env(safe-area-inset-left)); margin-right: max(16px, env(safe-area-inset-right)); }
+  .toolbar, main { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
+  main { padding-top: 16px; }
+  .grid { gap: 12px; }
+  .toolbar { align-items: center; }
+  #filters-btn { flex: 1 1 auto; }
+  .toolbar .tool-end { flex: 1 1 auto; margin-left: 0; }
+
+  .tabs {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px;
+    padding: 6px max(4px, env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
+    background: rgba(22, 26, 36, .97); border-top: 1px solid var(--border); border-bottom: 0; overflow: visible;
+  }
+  .tab {
+    flex-direction: column; justify-content: center; gap: 2px; min-height: 56px; min-width: 0; padding: 4px 0;
+    border: 0; border-radius: 10px; font-size: 11px; letter-spacing: 0;
+  }
+  .tab[aria-selected="true"] { background: var(--surface-3); color: var(--text); }
+  .tab-long { display: none; }
+  .tab-short { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .tab-tools { display: inline-flex; }
+  .tab .count { font-size: 11px; padding: 0 6px; line-height: 16px; }
+  .tab-tools.warn-dot::after { top: 8px; right: calc(50% - 22px); }
+
+  .toasts { bottom: calc(80px + env(safe-area-inset-bottom)); align-items: stretch; }
+  dialog[open] .toasts { bottom: calc(84px + env(safe-area-inset-bottom)); }
+  .toast { max-width: none; }
+
+  /* Windows become full-height bottom sheets; head and foot stay put while the body scrolls. */
+  dialog.modal, dialog.modal-wide, dialog.modal-narrow {
+    position: fixed; inset: auto 0 0 0; margin: 0; width: 100vw; max-width: 100vw;
+    height: calc(100dvh - 12px - env(safe-area-inset-top)); max-height: calc(100dvh - 12px - env(safe-area-inset-top));
+    border: 1px solid var(--border); border-bottom: 0; border-radius: 18px 18px 0 0;
+  }
+  .modal-head { padding: 12px max(16px, env(safe-area-inset-right)) 12px max(16px, env(safe-area-inset-left)); }
+  .modal-body { padding: 16px max(16px, env(safe-area-inset-right)) 20px max(16px, env(safe-area-inset-left)); flex: 1; }
+  .modal-foot {
+    position: sticky; bottom: 0; background: var(--surface);
+    padding: 12px max(16px, env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  }
+  .modal-foot .btn { flex: 1 1 auto; }
+  .modal-foot .left { margin-right: 0; }
+
+  /* Tap targets of at least 44px for the small controls too. */
+  .linkish, button.badge, .badge-update { min-height: 44px; display: inline-flex; align-items: center; }
+  .credits { line-height: 44px; }
+  .health-list li { grid-template-columns: 1fr; }
+  .health-when { text-align: left; padding-left: 24px; }
+  .months-12 { gap: 3px; } .months-12 .month b { display: none; } .months-12 .month { font-size: 11px; }
+  .seg { display: flex; } .seg-btn { flex: 1; min-width: 0; padding: 0 8px; }
+}

@@ -10,7 +10,7 @@ A small self-hosted web app for keeping track of the games you are playing, plan
 - Add games by searching [RAWG](https://rawg.io/): cover art, release date, platforms, genres, Metacritic score and description are filled in, and the cover is saved locally. A switch in the Add window searches the [Steam](https://store.steampowered.com/) store instead, which needs no key and covers PC games RAWG doesn't list. You can always add games by hand; they get a placeholder cover.
 - Wishlist grouped by events (for example "Summer Game Fest"), each with a name, date and notes.
 - Pre-orders show release date, price, edition and platform, sorted by soonest release.
-- Priority star, text filter, notes, delete.
+- Priority star, text filter, notes, delete. Deleting shows "Deleted <title>. Undo" for 10 seconds, and deleted games stay in Tools > Trash for 30 days with their cover and play sessions.
 - Details window with large cover art, the full description and every stored field.
 - Metacritic user score on every game card, looked up by title from [Metacritic](https://www.metacritic.com/) and cached, with a Refresh button. The critic score is shown in the details window.
 - Time to beat (Main, Main + Extras, Completionist) from [HowLongToBeat](https://howlongtobeat.com/), cached, with a Refresh button. Falls back to RAWG's average playtime.
@@ -24,6 +24,10 @@ A small self-hosted web app for keeping track of the games you are playing, plan
 - Upload your own cover art, or paste an image address.
 - Bulk import: paste a list of titles, or bring in a Steam library with its playtime (needs a Steam API key).
 - Backup (zip of the database and covers) and CSV/JSON export from the Tools menu.
+- Automatic daily backups into the data folder, with the newest 7 kept. Tools > Backups lists them, downloads them, makes one on demand and shows the last success or error.
+- Purchase details for every game (date, store, digital or physical) and a Spending section in Stats: by year, the last 12 months, by store, and digital vs physical. Pre-orders are counted separately.
+- Source health in Tools: whether RAWG, Steam, HowLongToBeat, Metacritic and the update check are working, with a "Test now" button. The Tools button gets a small dot when one is having trouble.
+- Installable on a phone's home screen, with a phone layout: a bottom tab bar, a Filters sheet and full-height windows. See [Install on your phone](#install-on-your-phone).
 - Year in review, completion breakdown and "my ratings vs users" in the Stats tab.
 - Home Assistant endpoint (`/api/ha`) for a REST sensor.
 - Optional password, off by default.
@@ -98,18 +102,26 @@ Other things worth knowing on TrueNAS:
 | `STEAM_COUNTRY` | `US` | Two-letter country code for Steam prices, for example `GB` or `DE`. |
 | `CURRENCY_SYMBOL` | `$` | Symbol shown in front of prices. |
 | `UPDATE_CHECK` | `true` | `false` turns off the hourly check for a newer image. |
+| `AUTO_BACKUP` | `true` | Makes one backup zip a day in `/data/backups`. `false` turns it off; "Back up now" in Tools still works. Always off in demo mode. |
+| `BACKUP_KEEP` | `7` | How many automatic backups to keep. Older ones are deleted after each new backup. Minimum 1. |
+| `BACKUP_COVERS` | `true` | Include the covers folder in each backup. `false` makes much smaller zips that hold only the database. |
 
 ## Your data
 
 Everything is stored in the folder mapped to `/data`:
 
 ```
-/data/gametracker.db     the SQLite database (games, events, play sessions)
+/data/gametracker.db     the SQLite database (games, events, play sessions, trash)
 /data/covers/            cover images downloaded from RAWG
+/data/trash-covers/      covers of deleted games, kept until the game leaves the trash (30 days)
+/data/backups/           automatic backups: gametracker-YYYY-MM-DD.zip, newest BACKUP_KEEP kept
+/data/backups/.status.json   last backup success and error, shown in Tools > Backups
+/data/backups/.lock      stops two workers backing up at the same time
 ```
 
 - Upgrades: on start-up the app compares the database with the layout the new version expects and adds any missing tables or columns. Existing rows are never rewritten or removed. Before it changes an existing database it saves a copy next to it, named `gametracker.db.pre-upgrade-<date>.bak`. You can delete old copies once you are happy with an upgrade.
-- Backup: Tools > "Download backup" gives you a zip with the database and the covers folder. Copying the data folder while the container is stopped (or a dataset snapshot) works too.
+- Backup: once a day (starting about a minute after the container starts) the app saves a zip with the database and covers to `/data/backups`. Tools > Backups lists them with Download buttons and has "Back up now". Tools > "Download backup" still gives you a fresh zip directly. These backups live on the same disk as your data, so also keep a copy elsewhere (a TrueNAS snapshot or replication task works well). Copying the data folder while the container is stopped works too.
+- Trash: deleted games, with their play sessions and cover, go to Tools > Trash for 30 days. Restore puts them back as they were; "Delete forever" and "Empty trash" remove them for good.
 - Restore: stop the container, put `gametracker.db` and the `covers` folder from the zip into the data folder, and start the container again. There is no restore button in the app.
 - Export: Tools > "Export CSV" or "Export JSON" for spreadsheets and other tools.
 
@@ -176,7 +188,27 @@ Anything you add or change in demo mode disappears on restart. Set `DEMO_MODE=fa
 | [Steam](https://store.steampowered.com/) | "Get base price" | Uses the public store search and app-details endpoints, which are unofficial and rate limited. It returns the regular (non-sale) list price of the best title match, preferring the standard edition. Only works for games sold on Steam. Always check the number before saving. |
 | [GitHub](https://github.com/matthewtrains/game-tracker-v2) | "Update available" badge | One unauthenticated API request per hour at most, asking which commit the newest published image was built from. |
 
+### Source health
+
+Tools > Source health shows each outside service with a coloured dot: green (working), yellow (failing now, but it worked within the last 7 days), red (failing and no success in 7 days), grey (not used yet, or turned off, for example RAWG without a key). It is updated every time the app looks something up; "not found" counts as working, and only network errors, HTTP errors and unreadable answers count as failures. "Test now" looks up "Portal 2" on every service at once. HowLongToBeat and Metacritic are unofficial, so when they fail the most likely reason is that the site changed; the values you already saved are kept. When any source is yellow or red, the Tools button shows a small dot. Demo mode shows made-up statuses and contacts nothing.
+
 Game Tracker is not affiliated with or endorsed by RAWG, HowLongToBeat, Valve/Steam or Metacritic. Game data and images belong to their respective owners.
+
+## Install on your phone
+
+Open the app in your phone's browser and use "Add to Home Screen" (Safari: Share > Add to Home Screen; Chrome: menu > Install app). Below 700px wide the app switches to a phone layout: lists, Stats and Tools in a tab bar at the bottom, sort/group/filter/card size in a Filters sheet, and windows that slide up full height with Save and Close always visible.
+
+Installing as a real app (its own window, and showing the last saved screen when your server can't be reached) only works over HTTPS or on `localhost`. That's a browser rule for service workers, not something the app can change. Over plain `http://192.168.x.x:8080` you still get a home-screen icon that opens the page in the browser, but no offline screen.
+
+To get HTTPS on your home network, put a reverse proxy in front of the app. A minimal [Caddy](https://caddyserver.com/) example, for a name you own that points at your server:
+
+```
+games.example.com {
+    reverse_proxy 192.168.1.50:8080
+}
+```
+
+Use your server's address and the host port you mapped. Caddy gets and renews the certificate itself. Nginx Proxy Manager or Traefik (both available as TrueNAS apps) work the same way: forward the hostname to the app's port, and no extra headers are needed. Changes always need a connection; the offline screen is read-only.
 
 ## Security
 
@@ -211,6 +243,10 @@ gametracker/db.py         schema and automatic migration
 gametracker/sources.py    RAWG, HowLongToBeat and Steam lookups
 gametracker/version.py    build info and update check
 gametracker/demo.py       demo data and generated SVG covers
+gametracker/addons.py     trash, automatic backups, purchase details and spending stats
+gametracker/health.py     source health tracking and "Test now"
+gametracker/static/sw.js  service worker (served at /sw.js)
+scripts/make_icons.py     redraws the app icons from favicon.svg (needs Playwright)
 gametracker/static/       the single-page front end (plain HTML, CSS, JavaScript)
 ```
 

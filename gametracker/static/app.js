@@ -10,6 +10,13 @@
     { id: "completed", label: "Completed" },
   ];
   const LIST_LABEL = Object.fromEntries(LISTS.map((l) => [l.id, l.label]));
+  // Labels for the phone tab bar, where seven buttons share one row.
+  const SHORT_LABEL = { playing: "Playing", backlog: "Backlog", preorder: "Preorder", wishlist: "Wishlist", completed: "Done", stats: "Stats" };
+  const STORES = ["Steam", "PlayStation Store", "Nintendo eShop", "Xbox", "GOG", "Epic", "Amazon", "GameStop", "Best Buy", "Target", "Walmart"];
+  const FORMATS = [["", "Not set"], ["digital", "Digital"], ["physical", "Physical"]];
+  const HEALTH_LABEL = { ok: "Working", degraded: "Recent errors", down: "Not working", unknown: "Not used yet", off: "Off" };
+  const mobileMq = window.matchMedia("(max-width: 700px)");
+  const isMobile = () => mobileMq.matches;
   // One-click moves shown on each card: [button text, target list, primary?]
   const MOVES = {
     playing: [["Done", "completed", true], ["Backlog", "backlog"]],
@@ -43,6 +50,7 @@
     filter: "",
     games: [],
     events: [],
+    offline: false,
     config: { rawg_enabled: false, demo_mode: false, currency_symbol: "$", auth_required: false, feed_token: null, steam_import: false },
   };
 
@@ -90,7 +98,9 @@
     try {
       res = await fetch(BASE + path, init);
     } catch (e) {
-      throw new Error("Can't reach the Game Tracker server.");
+      const err = new Error("Can't reach the Game Tracker server.");
+      err.offline = true;
+      throw err;
     }
     let data = null;
     try { data = await res.json(); } catch (e) { /* not JSON */ }
@@ -103,13 +113,16 @@
     return data;
   }
 
-  function toast(message, isError) {
-    const el = h("div", { class: "toast" + (isError ? " err" : ""), text: message });
+  /** A short message. `action` ({label, run, ms}) adds a button, such as Undo, and keeps the message up longer. */
+  function toast(message, isError, action) {
+    const el = h("div", { class: "toast" + (isError ? " err" : "") + (action ? " has-action" : "") },
+      h("span", { text: message }),
+      action ? h("button", { class: "btn btn-primary toast-action", type: "button", onclick: (ev) => { const b = ev.currentTarget; b.disabled = true; Promise.resolve(action.run(b)).finally(() => el.remove()); } }, action.label) : null);
     // An open dialog sits in the browser's top layer, so show the message inside it or it would be hidden behind.
     const host = [...document.querySelectorAll("dialog[open]")].pop() || document.body;
     if ($("toasts").parentElement !== host) host.append($("toasts"));
     $("toasts").append(el);
-    setTimeout(() => el.remove(), isError ? 7000 : 4000);
+    setTimeout(() => el.remove(), action ? action.ms || 10000 : isError ? 7000 : 4000);
   }
   const fail = (e) => toast(e.message || String(e), true);
 
@@ -154,6 +167,7 @@
     if (n > 1) return `Out in ${n} days`;
     return n === -1 ? "Released yesterday" : `Released ${-n} days ago`;
   }
+  const when = (s) => (s ? `${niceDate(s)}${s.length > 10 ? " " + s.slice(11, 16) : ""}` : "");
   const scoreClass = (n) => (n >= 75 ? "hi" : n >= 50 ? "mid" : "lo");
 
   function progressBar(g) {
@@ -175,11 +189,43 @@
 
   // ------------------------------------------------------------- loading --
   async function loadAll() {
-    const [g, e] = await Promise.all([api("/api/games"), api("/api/events")]);
+    let g, e;
+    try {
+      [g, e] = await Promise.all([api("/api/games"), api("/api/events")]);
+    } catch (err) {
+      // Offline (for example an installed app away from home): show the last screen this browser saw, read-only.
+      const snap = err.offline && readSnapshot();
+      if (!snap) throw err;
+      state.games = snap.games; state.events = snap.events;
+      setOffline(true);
+      render();
+      return;
+    }
+    setOffline(false);
     state.games = g.games;
     state.events = e.events;
+    saveSnapshot();
     render();
     backfillTtb();
+  }
+  function saveSnapshot() {
+    // Long text is left out so the copy stays small.
+    const games = state.games.map(({ description, my_review, ...rest }) => rest);
+    const at = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString();   // local time
+    store.set("gt.snapshot", JSON.stringify({ at, games, events: state.events, config: state.config }));
+  }
+  function readSnapshot() {
+    try { const s = JSON.parse(store.get("gt.snapshot") || "null"); return s && Array.isArray(s.games) ? s : null; } catch (e) { return null; }
+  }
+  function setOffline(on) {
+    state.offline = on;
+    const el = $("offline-note");
+    if (!el) return;
+    el.hidden = !on;
+    if (on) {
+      const snap = readSnapshot();
+      el.textContent = "Offline: showing last saved screen" + (snap && snap.at ? ` (from ${when(snap.at.slice(0, 19))})` : "") + ". Changes need a connection.";
+    }
   }
   const refresh = () => loadAll().catch(fail);
 
@@ -219,11 +265,15 @@
     const nav = $("tabs");
     nav.replaceChildren();
     const mk = (id, label, count) => h("button", {
-      class: "tab", type: "button", role: "tab", "data-tab": id, "aria-selected": String(state.tab === id),
-      onclick: () => { state.tab = id; state.platform = ""; state.genre = ""; store.set("gt.tab", id); render(); },
-    }, label, count === undefined ? null : h("span", { class: "count", text: String(count) }));
+      class: "tab", type: "button", role: "tab", "data-tab": id, "aria-selected": String(state.tab === id), "aria-label": label,
+      onclick: () => { state.tab = id; state.platform = ""; state.genre = ""; store.set("gt.tab", id); render(); if (isMobile()) window.scrollTo(0, 0); },
+    }, h("span", { class: "tab-long", text: label }), h("span", { class: "tab-short", "aria-hidden": "true", text: SHORT_LABEL[id] }),
+      count === undefined ? null : h("span", { class: "count", text: String(count) }));
     for (const l of LISTS) nav.append(mk(l.id, l.label, state.games.filter((g) => g.list === l.id).length));
     nav.append(mk("stats", "Stats"));
+    // Phones: Tools lives in the bottom tab bar instead of the header.
+    nav.append(h("button", { class: "tab tab-tools" + (state.healthWarn ? " warn-dot" : ""), type: "button", "data-tools": "", "aria-label": "Tools", onclick: openTools },
+      h("span", { class: "tab-short", text: "Tools" })));
   }
 
   function render() {
@@ -275,7 +325,7 @@
     const groups = GROUPS.filter(([v]) => v !== "completion" || state.tab === "completed")
       .map(([v, t]) => (v === "none" && state.tab === "wishlist" ? [v, "Event"] : [v, t]));
     const active = state.platform || state.genre || state.filter.trim();
-    fill(bar,
+    const controls = () => [
       sel("sort-select", "Sort", SORTS, state.sort, (v) => { state.sort = v; store.set("gt.sort", v); render(); }),
       sel("group-select", "Group by", groups, groups.some(([v]) => v === state.group) ? state.group : "none", (v) => { state.group = v; store.set("gt.group", v); render(); }),
       platforms.length ? sel("platform-select", "Platform", [["", "All platforms"], ...platforms.map((p) => [p, p])], state.platform, (v) => { state.platform = v; render(); }) : null,
@@ -283,10 +333,29 @@
       h("label", { class: "tool tool-size" }, "Card size",
         h("input", { type: "range", id: "card-size", min: "160", max: "560", step: "20", value: String(cardSize()),
           oninput: (ev) => { store.set("gt.cardsize", ev.target.value); applyCardSize(); } })),
+    ];
+    const changed = [state.sort !== "default", state.group !== "none", state.platform, state.genre].filter(Boolean).length;
+    fill(bar,
+      isMobile() ? h("button", { class: "btn", type: "button", id: "filters-btn", onclick: () => openFilters(controls) },
+        changed ? `Filters (${changed})` : "Filters") : controls(),
       h("div", { class: "tool-end" },
         h("span", { class: "tool-count", id: "tool-count", text: active ? `${shown} of ${inList.length} shown` : `${inList.length} game${inList.length === 1 ? "" : "s"}` }),
         active ? h("button", { class: "btn", type: "button", id: "clear-filters", onclick: () => { state.platform = ""; state.genre = ""; state.filter = ""; $("filter").value = ""; render(); } }, "Clear filters") : null,
         state.tab === "backlog" ? h("button", { class: "btn btn-primary", type: "button", id: "pick-btn", onclick: () => openPicker() }, "What should I play?") : null));
+  }
+
+  /** Phones: sort, group, filter and card size in a bottom sheet. */
+  function openFilters(controls) {
+    const dlg = $("filters-dialog");
+    const box = h("div", { class: "filter-sheet" });
+    const draw = () => fill(box, controls());
+    draw();
+    const close = showDialog(dlg, "Filters", "filters-title", [box], [
+      h("button", { class: "btn", type: "button", id: "filters-reset", onclick: () => {
+        state.sort = "default"; state.group = "none"; state.platform = ""; state.genre = "";
+        store.set("gt.sort", "default"); store.set("gt.group", "none"); render(); close();
+      } }, "Reset"),
+      h("button", { class: "btn btn-primary", type: "button", onclick: () => close() }, "Done")]);
   }
 
   /** Pre-orders and wishlist games coming out within 30 days (and pre-orders that came out this week). */
@@ -456,15 +525,25 @@
   }
 
   async function deleteGame(g, btn) {
-    if (!confirm(`Delete “${g.title}” and its logged playtime? This can't be undone.`)) return false;
+    if (!confirm(`Delete “${g.title}” and its logged playtime? You can undo it straight after, or restore it from Tools > Trash for 30 days.`)) return false;
     let ok = false;
     await busy(btn, async () => {
       await api(`/api/games/${g.id}`, { method: "DELETE" });
-      toast(`Deleted “${g.title}”.`);
       ok = true;
+      let item = null;
+      try { item = (await api("/api/trash")).items.find((t) => t.game_id === g.id) || null; } catch (e) { /* then Undo just isn't offered */ }
+      toast(`Deleted ${g.title}.`, false, item ? { label: "Undo", ms: 10000, run: () => restoreTrash(item) } : null);
       await loadAll();
     });
     return ok;
+  }
+  async function restoreTrash(item) {
+    try {
+      await api(`/api/trash/${item.id}/restore`, { method: "POST" });
+      toast(`Restored ${item.title}.`);
+      await loadAll();
+      return true;
+    } catch (e) { fail(e); return false; }
   }
 
   // ---------------------------------------------------------- dialogs ----
@@ -661,7 +740,14 @@
         Object.entries(COMPLETION).map(([v, t]) => h("option", { value: v, selected: g.completion === v, text: t }))),
       my_review: h("textarea", { name: "my_review", rows: "3", placeholder: "What did you think?" }),
       priority: h("input", { type: "checkbox", name: "priority" }),
+      purchase_date: h("input", { type: "date", name: "purchase_date", id: "purchase-date", value: g.purchase_date || "", max: "9999-12-31" }),
+      store: h("input", { type: "text", name: "store", id: "purchase-store", value: g.store || "", maxlength: "300", placeholder: "e.g. Steam or Target", list: "store-options", autocomplete: "off" }),
     };
+    let format = g.format || "";
+    const formatBtns = FORMATS.map(([v, t]) => h("button", { class: "seg-btn", type: "button", role: "radio", "data-format": v, "aria-checked": String(format === v),
+      onclick: () => { format = v; for (const b of formatBtns) b.setAttribute("aria-checked", String(b.dataset.format === format)); markDirty(); } }, t));
+    const storeOptions = h("datalist", { id: "store-options" },
+      [...new Set([...state.games.map((x) => x.store).filter(Boolean), ...STORES])].map((v) => h("option", { value: v })));
     f.description.value = g.description || "";
     f.notes.value = g.notes || "";
     f.my_review.value = g.my_review || "";
@@ -767,6 +853,7 @@
       };
       if (!payload.title) { f.title.focus(); throw new Error("Title is required."); }
       await api(`/api/games/${g.id}`, { method: "PATCH", body: payload });
+      await api(`/api/games/${g.id}/purchase`, { method: "PATCH", body: { purchase_date: f.purchase_date.value || null, store: f.store.value, format: format || null } });
       dirty = false;
       toast("Saved.");
       dlg.close();
@@ -826,7 +913,7 @@
       coverHint);
 
     const fact = (k, v) => (v === null || v === undefined || v === "" ? null : h("div", {}, h("dt", { text: k }), h("dd", {}, v)));
-    const stamp = (s) => (s ? `${niceDate(s)}${s.length > 10 ? " " + s.slice(11, 16) : ""}` : null);
+    const stamp = (s) => when(s) || null;
     const platformOptions = h("datalist", { id: "platform-options" },
       [...new Set([...g.platforms, "PC", "PlayStation 5", "Xbox Series S/X", "Nintendo Switch", "Nintendo Switch 2", "Steam Deck"])].map((p) => h("option", { value: p })));
 
@@ -862,6 +949,15 @@
           h("label", { class: "full" }, "My review", f.my_review)),
         h("p", { class: "hint", text: "Saved when you press Save." })),
 
+      h("div", { class: "panel", id: "purchase-panel" },
+        h("h3", { text: "Purchase" }),
+        h("div", { class: "form-grid" },
+          h("label", {}, "Purchase date", f.purchase_date),
+          h("label", {}, "Store", f.store, storeOptions),
+          h("div", { class: "full" }, h("span", { class: "label", id: "format-label", text: "Format" }),
+            h("div", { class: "seg", id: "format-switch", role: "radiogroup", "aria-labelledby": "format-label" }, formatBtns))),
+        h("p", { class: "hint", text: "Used for the Spending section in Stats. Saved when you press Save." })),
+
       h("div", { class: "panel" },
         h("h3", { text: "Details" }),
         h("div", { class: "form-grid" },
@@ -885,6 +981,8 @@
           h("label", { class: "full" }, "Notes", f.notes),
           h("label", { class: "check full" }, f.priority, "Priority (starred games sort first)")),
         h("dl", { class: "facts" },
+          fact("Purchased", g.purchase_date ? niceDate(g.purchase_date) : null), fact("Store", g.store),
+          fact("Format", g.format ? g.format[0].toUpperCase() + g.format.slice(1) : null),
           fact("Added", stamp(g.created_at)), fact("Last changed", stamp(g.updated_at)), fact("Completed", stamp(g.completed_at)),
           fact("RAWG", g.rawg_slug ? h("a", { href: `https://rawg.io/games/${encodeURIComponent(g.rawg_slug)}`, target: "_blank", rel: "noopener", text: `#${g.rawg_id}` }) : (g.rawg_id ? `#${g.rawg_id}` : null)),
           fact("Steam app", g.steam_appid ? h("a", { href: `https://store.steampowered.com/app/${g.steam_appid}/`, target: "_blank", rel: "noopener", text: `#${g.steam_appid}` }) : null),
@@ -909,8 +1007,8 @@
   // --------------------------------------------------------------- stats --
   async function renderStats(main) {
     main.replaceChildren(h("div", { class: "empty", text: "Crunching the numbers…" }));
-    let s;
-    try { s = await api("/api/stats"); } catch (e) { main.replaceChildren(h("div", { class: "empty", text: e.message })); return; }
+    let s, sp;
+    try { [s, sp] = await Promise.all([api("/api/stats"), api("/api/stats/spending").catch(() => null)]); } catch (e) { main.replaceChildren(h("div", { class: "empty", text: e.message })); return; }
     if (state.tab !== "stats") return;
     const m = s.money, p = s.playtime, b = s.backlog;
     const tile = (k, v, sub) => h("div", { class: "tile" }, h("div", { class: "k", text: k }), h("div", { class: "v", text: v }), sub ? h("div", { class: "s", text: sub }) : null);
@@ -952,7 +1050,40 @@
               h("td", { text: r.title }), h("td", { text: LIST_LABEL[r.list] || r.list }), h("td", { class: "num", text: dur(r.minutes) }),
               h("td", { class: "num", text: money(r.price_paid) }), h("td", { class: "num", text: r.cost_per_hour === null ? "—" : money(r.cost_per_hour) }))))))
             : h("p", { class: "hint", text: "Log a play session on any game to fill this in." }))),
+      ...spendingSection(sp, tile, bars),
       ...statsExtras(s, tile, bars));
+  }
+
+  /** Where the money went: by year, the last 12 months, by store, digital vs physical. */
+  function spendingSection(sp, tile, bars) {
+    if (!sp) return [];
+    const f = sp.by_format;
+    const short = (n) => `${state.config.currency_symbol}${Math.round(n)}`;
+    const maxM = Math.max(1, ...sp.by_month.map((x) => x.total));
+    const monthName = (ym) => new Date(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)) - 1, 1).toLocaleDateString(undefined, { month: "short" });
+    const years = sp.by_year.map((y) => ({ name: y.year, value: y.total }));
+    if (sp.undated.count) years.push({ name: "No date", value: sp.undated.total });
+    const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+    return [
+      h("div", { class: "section-head stats-head" }, h("h2", { id: "spending-title", text: "Spending" })),
+      h("div", { class: "tiles", id: "spending-tiles" },
+        tile("Spent on owned games", money(sp.total), `${plural(sp.count, "game")} with a price paid`),
+        tile("Pre-orders", money(sp.preorders.total), `${plural(sp.preorders.count, "pre-order")}, counted separately`),
+        tile("Digital", money(f.digital), "Owned games"),
+        tile("Physical", money(f.physical), f.unknown ? `${money(f.unknown)} not marked either way` : "Owned games"),
+        tile("No purchase date", money(sp.undated.total), sp.undated.count ? `${plural(sp.undated.count, "game")} without a date` : "Every priced game has a date")),
+      h("div", { class: "stat-grid", id: "spending-grid" },
+        h("div", { class: "stat-box" }, h("h3", { text: "By year" }), bars(years, money)),
+        h("div", { class: "stat-box" }, h("h3", { text: "Last 12 months" }),
+          h("div", { class: "months months-12", id: "spend-months" }, sp.by_month.map((x) => h("div", { class: "month", title: `${monthName(x.month)} ${x.month.slice(0, 4)}: ${money(x.total)}` },
+            h("b", { text: x.total ? short(x.total) : "0" }),
+            h("div", { class: "bar" + (x.total ? "" : " zero"), style: `height:${Math.max(2, (x.total / maxM) * 75)}%` }),
+            h("span", { text: monthName(x.month) })))),
+          sp.undated.count ? h("p", { class: "hint", text: `Games without a purchase date are not in this chart (${money(sp.undated.total)}).` }) : null),
+        h("div", { class: "stat-box" }, h("h3", { text: "By store" }), bars(sp.by_store.map((x) => ({ name: x.store === "Unknown" ? "No store" : x.store, value: x.total })), money)),
+        h("div", { class: "stat-box" }, h("h3", { text: "Digital vs physical" }),
+          bars([{ name: "Digital", value: f.digital }, { name: "Physical", value: f.physical }, { name: "Not set", value: f.unknown }].filter((x) => x.value || x.name !== "Not set"), money))),
+    ];
   }
 
   /** Year in review, how far finished games were taken, and my ratings next to Metacritic users'. */
@@ -1078,6 +1209,9 @@
         feed("ics-url", "Calendar feed", "/calendar.ics", "Subscribe to this address in Google Calendar, Apple Calendar or Outlook to get release dates of pre-orders and wishlist games, with a reminder the day before."),
         feed("ha-url", "Home Assistant sensor", "/api/ha", "Use this as the resource of a REST sensor. The README has a ready-made configuration."),
         c.feed_token ? h("p", { class: "hint", text: "These addresses include a private token so calendar apps can read them without the password. Treat them like a password." }) : null),
+      trashPanel(),
+      c.demo_mode ? null : backupsPanel(),
+      healthPanel(),
       h("div", { class: "panel" }, h("h3", { text: "About" }),
         h("div", { class: "btn-row" },
           h("button", { class: "btn", type: "button", id: "whatsnew-btn", onclick: () => { dlg.close(); openChangelog(); } }, "What’s new"),
@@ -1088,6 +1222,101 @@
           }) }, "Sign out") : null),
         c.auth_required ? null : h("p", { class: "hint", text: "No password is set. Add APP_PASSWORD to the container’s environment to require one." })),
     ], [h("button", { class: "btn", type: "button", onclick: () => close() }, "Close")]);
+  }
+
+  function trashPanel() {
+    const list = h("div", { id: "trash-list" }, h("p", { class: "hint", text: "Loading…" }));
+    const emptyBtn = h("button", { class: "btn btn-danger", type: "button", id: "trash-empty", hidden: true, onclick: (ev) => busy(ev.currentTarget, async () => {
+      if (!confirm("Delete everything in the trash for good? This can't be undone.")) return;
+      await api("/api/trash/empty", { method: "POST" });
+      toast("Trash emptied.");
+      await draw();
+    }) }, "Empty trash");
+    const draw = async () => {
+      let d;
+      try { d = await api("/api/trash"); } catch (e) { fill(list, h("p", { class: "hint err", text: e.message })); return; }
+      emptyBtn.hidden = !d.items.length;
+      if (!d.items.length) { fill(list, h("p", { class: "hint", text: `The trash is empty. Deleted games are kept here for ${d.keep_days} days.` })); return; }
+      fill(list,
+        h("ul", { class: "plain-list trash-list" }, d.items.map((t) => h("li", { "data-trash": t.id },
+          h("div", { class: "grow" }, h("b", { text: t.title }),
+            h("div", { class: "muted", text: [LIST_LABEL[t.list] || t.list, `deleted ${when(t.deleted_at)}`, t.played_minutes ? `${dur(t.played_minutes)} played` : null].filter(Boolean).join(" · ") })),
+          h("div", { class: "btn-row" },
+            h("button", { class: "btn", type: "button", "data-restore": t.id, onclick: (ev) => busy(ev.currentTarget, async () => { if (await restoreTrash(t)) await draw(); }) }, "Restore"),
+            h("button", { class: "btn btn-danger", type: "button", "data-forever": t.id, onclick: (ev) => busy(ev.currentTarget, async () => {
+              if (!confirm(`Delete “${t.title}” for good? This can't be undone.`)) return;
+              await api(`/api/trash/${t.id}`, { method: "DELETE" });
+              await draw();
+            }) }, "Delete forever"))))),
+        h("p", { class: "hint", text: `Deleted games are kept for ${d.keep_days} days, then removed for good.` }));
+    };
+    draw();
+    return h("div", { class: "panel", id: "trash-panel" }, h("div", { class: "panel-head" }, h("h3", { text: "Trash" }), emptyBtn), list);
+  }
+
+  function backupsPanel() {
+    const box = h("div", { id: "backups-body" }, h("p", { class: "hint", text: "Loading…" }));
+    const size = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+    const runBtn = h("button", { class: "btn btn-primary", type: "button", id: "backup-now", onclick: (ev) => busy(ev.currentTarget, async () => {
+      runBtn.textContent = "Backing up…";
+      try { const r = await api("/api/backups/run", { method: "POST" }); toast(`Saved ${r.name}.`); } finally { runBtn.textContent = "Back up now"; await draw(); }
+    }) }, "Back up now");
+    const draw = async () => {
+      let d;
+      try { d = await api("/api/backups"); } catch (e) { fill(box, h("p", { class: "hint err", text: e.message })); return; }
+      const [errAt, ...errText] = (d.last_error || "").split("  ");
+      fill(box,
+        d.backups.length ? h("ul", { class: "plain-list", id: "backup-list" }, d.backups.map((b) => h("li", {},
+          h("div", { class: "grow" }, h("b", { text: b.name }), h("div", { class: "muted", text: `${when(b.created)} · ${size(b.size)}` })),
+          h("a", { class: "btn", href: BASE + `/api/backups/${encodeURIComponent(b.name)}`, download: b.name }, "Download"))))
+          : h("p", { class: "hint", text: d.enabled ? "No automatic backups yet. The first one is made about a minute after the app starts." : "No backups in the backups folder yet." }),
+        h("p", { class: "hint", id: "backup-settings", text: d.enabled
+          ? `Automatic daily backups are on. The newest ${d.keep} are kept in the backups folder inside your data folder${d.include_covers ? ", with cover images" : ""}.`
+          : "Automatic backups are off (AUTO_BACKUP=false). “Back up now” still works." }),
+        d.last_ok ? h("p", { class: "hint ok", id: "backup-ok", text: `Last successful backup: ${when(d.last_ok)}.` }) : null,
+        d.last_error ? h("p", { class: "hint err", id: "backup-error", text: `Last error${errText.length ? ` (${when(errAt)})` : ""}: ${errText.length ? errText.join("  ") : d.last_error}` }) : null);
+    };
+    draw();
+    return h("div", { class: "panel", id: "backups-panel" }, h("div", { class: "panel-head" }, h("h3", { text: "Backups" }), runBtn), box);
+  }
+
+  function markHealth(sources) {
+    state.healthWarn = sources.some((x) => x.status === "degraded" || x.status === "down");
+    document.querySelectorAll("[data-tools]").forEach((el) => {
+      el.classList.toggle("warn-dot", state.healthWarn);
+      el.title = state.healthWarn ? "Tools: an outside source is having trouble" : "";
+    });
+  }
+  const checkHealth = () => api("/api/health/sources", { quiet: true }).then((d) => markHealth(d.sources)).catch(() => {});
+
+  function healthPanel() {
+    const box = h("div", { id: "health-body" }, h("p", { class: "hint", text: "Loading…" }));
+    const draw = (sources, results) => {
+      const res = Object.fromEntries((results || []).map((r) => [r.source, r]));
+      fill(box,
+        h("ul", { class: "plain-list health-list" }, sources.map((x) => {
+          const r = res[x.source];
+          return h("li", { "data-source": x.source, "data-status": x.status },
+            h("div", { class: "health-name" }, h("span", { class: `dot ${x.status}`, "aria-hidden": "true" }),
+              h("div", {}, h("b", { text: x.label }), h("div", { class: "muted", text: `${HEALTH_LABEL[x.status] || x.status} · ${x.used_for}` }))),
+            h("div", { class: "health-when muted" },
+              h("div", { text: x.last_ok_at ? `Last success ${when(x.last_ok_at)}` : x.status === "off" ? "" : "No success recorded yet" }),
+              x.last_error_at ? h("div", { text: `Last error ${when(x.last_error_at)}` }) : null),
+            x.last_error && x.status !== "ok" && x.status !== "off" ? h("p", { class: "hint err health-error", text: x.last_error }) : null,
+            x.hint ? h("p", { class: "hint health-hint", text: x.hint }) : null,
+            r ? h("p", { class: "hint" + (r.skipped ? "" : r.ok ? " ok" : " err"), "data-test": x.source,
+              text: r.skipped ? r.message : r.ok ? `Test passed${r.ms ? ` in ${r.ms} ms` : ""}.` : `Test failed: ${r.message}` }) : null);
+        })),
+        h("p", { class: "hint", text: state.config.demo_mode ? "Demo mode shows made-up statuses and never contacts these services."
+          : "Updated every time the app looks something up. “Not found” counts as working; only network errors and unreadable answers count as failures." }));
+    };
+    const testBtn = h("button", { class: "btn", type: "button", id: "health-test", onclick: (ev) => busy(ev.currentTarget, async () => {
+      testBtn.textContent = "Testing…";
+      try { const r = await api("/api/health/sources/test", { method: "POST" }); draw(r.sources, r.results); markHealth(r.sources); }
+      finally { testBtn.textContent = "Test now"; }
+    }) }, "Test now");
+    api("/api/health/sources").then((d) => { draw(d.sources); markHealth(d.sources); }).catch((e) => fill(box, h("p", { class: "hint err", text: e.message })));
+    return h("div", { class: "panel", id: "health-panel" }, h("div", { class: "panel-head" }, h("h3", { text: "Source health" }), testBtn), box);
   }
 
   // --------------------------------------------------------------- import --
@@ -1234,16 +1463,26 @@
 
   // ---------------------------------------------------------------- boot --
   async function start() {
-    try { state.config = await api("/api/config"); } catch (e) { if (e.code === "auth") return; fail(e); }
+    try { state.config = await api("/api/config"); } catch (e) {
+      if (e.code === "auth") return;
+      const snap = e.offline && readSnapshot();
+      if (snap && snap.config) state.config = snap.config; else fail(e);
+    }
     $("demo-badge").hidden = !state.config.demo_mode;
     $("demo-note").hidden = !state.config.demo_mode;
     await refresh();
     loadVersion();
+    checkHealth();
   }
   async function boot() {
     $("add-btn").addEventListener("click", openAdd);
     $("tools-btn").addEventListener("click", openTools);
     $("filter").addEventListener("input", (ev) => { state.filter = ev.target.value; if (state.tab !== "stats") render(); });
+    mobileMq.addEventListener("change", () => render());
+    window.addEventListener("online", () => { if (state.offline) refresh(); });
+    window.addEventListener("offline", () => { if (state.games.length) setOffline(true); });
+    // Installable app: browsers only run service workers on HTTPS or localhost.
+    if ("serviceWorker" in navigator && window.isSecureContext && !BASE) navigator.serviceWorker.register("/sw.js").catch(() => {});
     let auth = { required: false, signed_in: true };
     try { auth = await api("/api/auth"); } catch (e) { /* older server or offline: carry on and let the next call report it */ }
     if (auth.required && !auth.signed_in) { showLogin(); return; }

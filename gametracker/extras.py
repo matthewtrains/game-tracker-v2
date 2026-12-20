@@ -16,7 +16,7 @@ from flask import Response, jsonify, request, send_file, session
 
 from . import sources, version
 
-OPEN_PATHS = ("/", "/api/health", "/api/auth", "/api/login", "/api/logout", "/favicon.ico")
+OPEN_PATHS = ("/", "/api/health", "/api/auth", "/api/login", "/api/logout", "/favicon.ico", "/sw.js")
 TOKEN_PATHS = ("/calendar.ics", "/api/ha")
 MAX_FAILS, LOCK_SECONDS = 5, 60
 COMPLETION_LABEL = {"main": "Main story", "extras": "Main + extras", "complete": "100%", "abandoned": "Abandoned"}
@@ -185,6 +185,7 @@ def register(app, ctx):
                 "genres": loads(r["genres"]), "platforms": loads(r["platforms"]),
                 "event": events.get(r["event_id"]), "added": r["created_at"], "completed_at": r["completed_at"],
                 "notes": r["notes"], "my_review": r["my_review"], "description": r["description"],
+                "purchase_date": r["purchase_date"], "store": r["store"], "format": r["format"],
             })
         return out
 
@@ -225,7 +226,7 @@ def register(app, ctx):
         return ["id", "title", "list", "priority", "platform", "edition", "release_date", "price_paid", "base_price",
                 "metacritic_user_score", "metacritic_critic_score", "my_rating", "completion", "played_hours",
                 "main_hours", "main_extras_hours", "completionist_hours", "genres", "platforms", "event", "added",
-                "completed_at", "notes", "my_review", "description"]
+                "completed_at", "notes", "my_review", "description", "purchase_date", "store", "format"]
 
     @app.get("/api/backup")
     def backup():

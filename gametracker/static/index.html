@@ -2,10 +2,17 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0d1017">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Games">
 <title>Game Tracker</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -17,7 +24,7 @@
   </div>
   <div class="top-actions">
     <input id="filter" type="search" placeholder="Filter games…" aria-label="Filter games" autocomplete="off">
-    <button id="tools-btn" class="btn" type="button">Tools</button>
+    <button id="tools-btn" class="btn" type="button" data-tools>Tools</button>
     <button id="add-btn" class="btn btn-primary" type="button">+ Add game</button>
   </div>
 </header>
@@ -25,6 +32,8 @@
 <div id="demo-note" class="banner" hidden>
   Demo mode is on. These five games are fictional and stored in a temporary database that is wiped on every restart. Your real data is not loaded or changed.
 </div>
+
+<div id="offline-note" class="banner offline" role="status" hidden>Offline: showing last saved screen</div>
 
 <nav id="tabs" class="tabs" role="tablist" aria-label="Lists"></nav>
 
@@ -51,6 +60,7 @@
 <dialog id="import-dialog" class="modal" aria-labelledby="import-title"></dialog>
 <dialog id="picker-dialog" class="modal modal-narrow" aria-labelledby="picker-title"></dialog>
 <dialog id="changelog-dialog" class="modal" aria-labelledby="changelog-title"></dialog>
+<dialog id="filters-dialog" class="modal modal-narrow" aria-labelledby="filters-title"></dialog>
 <dialog id="login-dialog" class="modal modal-narrow" aria-labelledby="login-title"></dialog>
 <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 

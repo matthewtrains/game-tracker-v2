@@ -3,6 +3,7 @@
 Everything here is self-contained. `register(app)` wires it into the Flask app
 and must be called after `extras.setup_auth(...)` and after `dbm.migrate(...)`.
 """
+import fcntl
 import json
 import os
 import re
@@ -249,17 +250,57 @@ def backup_settings(app):
     }
 
 
-def run_backup(app):
-    """Run one backup now and remember how it went. Never raises."""
-    s = backup_settings(app)
+def _status_path(app):
+    return os.path.join(backups_dir(app.config["STORAGE_ROOT"]), ".status.json")
+
+
+def read_status(app):
+    """Last success / last error. Kept in a file so every gunicorn worker reports the same thing."""
+    out = {"last_ok": STATE["last_ok"], "last_error": STATE["last_error"]}
     try:
-        name = make_backup(app.config["DB_PATH"], app.config["COVERS_DIR"], backups_dir(app.config["STORAGE_ROOT"]),
-                           include_covers=s["covers"], keep=s["keep"])
-        STATE.update(last_ok=datetime.now().isoformat(timespec="seconds"), last_error=None)
+        with open(_status_path(app), encoding="utf-8") as f:
+            saved = json.load(f)
+        out.update({k: saved.get(k) for k in ("last_ok", "last_error")})
+    except (OSError, ValueError, AttributeError):
+        pass
+    return out
+
+
+def _write_status(app, **changes):
+    STATE.update(changes)
+    try:
+        status = read_status(app)
+        status.update(changes)
+        os.makedirs(backups_dir(app.config["STORAGE_ROOT"]), exist_ok=True)
+        tmp = _status_path(app) + f".{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(status, f)
+        os.replace(tmp, _status_path(app))
+    except OSError:
+        pass
+
+
+def run_backup(app, only_if_due=False):
+    """Run one backup now and remember how it went. Never raises.
+
+    A lock file makes sure two gunicorn workers never write a backup at the same time;
+    with only_if_due, a worker that finds today's backup already made does nothing.
+    """
+    s = backup_settings(app)
+    folder = backups_dir(app.config["STORAGE_ROOT"])
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, ".lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if only_if_due and not backup_due(folder):
+                return None
+            name = make_backup(app.config["DB_PATH"], app.config["COVERS_DIR"], folder,
+                               include_covers=s["covers"], keep=s["keep"])
+        _write_status(app, last_ok=datetime.now().isoformat(timespec="seconds"), last_error=None)
         return name
     except Exception as e:      # a failing backup must never take the app down
-        app.logger.exception("Automatic backup failed")
-        STATE["last_error"] = f"{datetime.now().isoformat(timespec='seconds')}  {e}"
+        app.logger.exception("Backup failed")
+        _write_status(app, last_error=f"{datetime.now().isoformat(timespec='seconds')}  {e}")
         return None
 
 
@@ -268,7 +309,7 @@ def _scheduler(app, stop, wait=CHECK_SECONDS):
     while not stop.is_set():
         s = backup_settings(app)
         if s["enabled"] and backup_due(backups_dir(app.config["STORAGE_ROOT"])):
-            run_backup(app)
+            run_backup(app, only_if_due=True)
         stop.wait(wait)
 
 
@@ -420,9 +461,11 @@ def trash_delete(trash_id):
 @bp.get("/api/backups")
 def backups_list():
     s = backup_settings(current_app)
+    if current_app.config.get("DEMO_MODE"):
+        return jsonify({"backups": [], "enabled": False, "demo": True, "keep": s["keep"], "include_covers": s["covers"],
+                        "last_ok": None, "last_error": None})
     return jsonify({"backups": list_backups(backups_dir(current_app.config["STORAGE_ROOT"])), "enabled": s["enabled"],
-                    "keep": s["keep"], "include_covers": s["covers"],
-                    "last_ok": STATE["last_ok"], "last_error": STATE["last_error"]})
+                    "keep": s["keep"], "include_covers": s["covers"], **read_status(current_app)})
 
 
 @bp.post("/api/backups/run")

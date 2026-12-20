@@ -59,6 +59,9 @@ SCHEMA = {
         ("created_at", "TEXT"),
         ("updated_at", "TEXT"),
         ("completed_at", "TEXT"),
+        ("purchase_date", "TEXT"),
+        ("store", "TEXT"),
+        ("format", "TEXT"),             # digital | physical
     ],
     "sessions": [
         ("id", "INTEGER PRIMARY KEY AUTOINCREMENT"),
@@ -67,6 +70,21 @@ SCHEMA = {
         ("minutes", "INTEGER NOT NULL DEFAULT 0"),
         ("note", "TEXT"),
         ("created_at", "TEXT"),
+    ],
+    "trash": [                          # deleted games, kept for 30 days so a delete can be undone
+        ("id", "INTEGER PRIMARY KEY AUTOINCREMENT"),
+        ("game_id", "INTEGER"),
+        ("title", "TEXT"),
+        ("payload", "TEXT NOT NULL DEFAULT '{}'"),
+        ("deleted_at", "TEXT"),
+    ],
+    "source_health": [                  # how the outside lookups have been going
+        ("source", "TEXT PRIMARY KEY"),
+        ("last_ok_at", "TEXT"),
+        ("last_error_at", "TEXT"),
+        ("last_error", "TEXT"),
+        ("ok_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("fail_count", "INTEGER NOT NULL DEFAULT 0"),
     ],
 }
 

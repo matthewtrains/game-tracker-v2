@@ -48,9 +48,12 @@ import sqlite3
 c = sqlite3.connect('/data/gametracker.db')
 c.execute('ALTER TABLE games DROP COLUMN base_price')
 c.execute('ALTER TABLE games DROP COLUMN edition')
+c.execute('ALTER TABLE games DROP COLUMN store')
+c.execute('DROP TABLE IF EXISTS trash')
 c.commit()"
 start
-test "$(curl -fsS "$B/api/games" | json "[(g['title'], g['price_paid'], g['base_price'], g['edition']) for g in d['games']]")" = "[('Smoke Test Game', 10.0, None, None)]"
+test "$(curl -fsS "$B/api/games" | json "[(g['title'], g['price_paid'], g['base_price'], g['edition'], g['store']) for g in d['games']]")" = "[('Smoke Test Game', 10.0, None, None, None)]"
+test "$(curl -fsS "$B/api/trash" | json "d['items']")" = "[]"
 docker logs gt-smoke 2>&1 | grep -q "Database upgraded"
 
 echo "== 4. demo mode: fictional data only, real volume untouched"
@@ -79,10 +82,31 @@ curl -fsS "$B/api/backup" -o "$DATA/../gt-backup.zip" && python3 -c "import zipf
 curl -fsS "$B/calendar.ics" | grep -q "BEGIN:VCALENDAR"
 curl -fsS "$B/api/changelog" | json "d['version']" | grep -q '^[0-9]'
 
+echo "== 5b. 1.6.0: trash round trip, backups folder, purchase, PWA files"
+curl -fsS -X PATCH "$B/api/games/1/purchase" -H 'Content-Type: application/json' \
+  -d '{"purchase_date":"2026-11-01","store":"Target","format":"physical"}' >/dev/null
+curl -fsS -X DELETE "$B/api/games/1" >/dev/null
+test "$(curl -fsS "$B/api/games" | json "len(d['games'])")" = "0"
+TID="$(curl -fsS "$B/api/trash" | json "d['items'][0]['id']")"
+curl -fsS -X POST "$B/api/trash/${TID}/restore" >/dev/null
+test "$(curl -fsS "$B/api/games" | json "[(g['title'], g['played_minutes'], g['store'], g['format']) for g in d['games']]")" = "[('Smoke Test Game', 120, 'Target', 'physical')]"
+NAME="$(curl -fsS -X POST "$B/api/backups/run" | json "d['name']")"
+docker exec gt-smoke test -f "/data/backups/${NAME}"
+test "$(curl -fsS "$B/api/backups" | json "d['enabled'] and bool(d['last_ok']) and any(b['name'] == '${NAME}' for b in d['backups'])")" = "True"
+curl -fsS "$B/api/backups/${NAME}" -o "$DATA/../gt-auto.zip" && python3 -c "import zipfile,sys; assert 'gametracker.db' in zipfile.ZipFile(sys.argv[1]).namelist()" "$DATA/../gt-auto.zip"
+curl -fsS "$B/api/stats/spending" | json "d['by_format']" >/dev/null
+curl -fsS "$B/api/health/sources" | json "len(d['sources'])" | grep -qx 6
+curl -fsSI "$B/sw.js" | grep -qi '^service-worker-allowed: /'
+curl -fsS "$B/static/manifest.webmanifest" | json "d['start_url']" | grep -qx /
+curl -fsS -o /dev/null "$B/static/icons/icon-512.png"
+
 echo "== 6. password on: locked without sign-in, health check still open, sign-in works"
 start -e APP_PASSWORD=smoke-secret
 test "$(curl -s -o /dev/null -w '%{http_code}' "$B/api/games")" = "401"
 test "$(curl -s -o /dev/null -w '%{http_code}' "$B/calendar.ics")" = "401"
+test "$(curl -s -o /dev/null -w '%{http_code}' "$B/api/trash")" = "401"
+test "$(curl -s -o /dev/null -w '%{http_code}' "$B/sw.js")" = "200"                       # the app shell can install before sign-in
+test "$(curl -s -o /dev/null -w '%{http_code}' "$B/static/manifest.webmanifest")" = "200"
 test "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$B/api/login" -H 'Content-Type: application/json' -d '{"password":"nope"}')" = "401"
 JAR="$(mktemp)"
 curl -fsS -c "$JAR" -X POST "$B/api/login" -H 'Content-Type: application/json' -d '{"password":"smoke-secret"}' >/dev/null

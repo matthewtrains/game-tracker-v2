@@ -2,6 +2,15 @@
 
 Newest first. The app reads this file to show "What's new" in the footer.
 
+## 1.6.0 - 2026-12-20
+- Undo delete: after deleting a game, "Undo" shows for 10 seconds. Deleted games stay in Tools > Trash for 30 days with their cover and play sessions; restore them, delete them forever, or empty the trash.
+- Automatic daily backups to the backups folder in your data folder, keeping the newest 7. Tools > Backups lists and downloads them, makes one now, and shows the last success or error. Settings: AUTO_BACKUP, BACKUP_KEEP, BACKUP_COVERS.
+- Purchase details in each game's details: purchase date, store and digital or physical. Games added from a Steam search are set to Steam and digital.
+- Stats: new Spending section by year, the last 12 months, by store, and digital vs physical. Pre-orders and games without a purchase date are shown separately.
+- Tools > Source health: shows whether RAWG, Steam, HowLongToBeat, Metacritic and the update check are working, with a Test now button and a warning dot on Tools when one is failing.
+- Install on your phone: home-screen icon, app window and an offline screen (over HTTPS). New phone layout with a bottom tab bar, a Filters sheet and full-height windows.
+- CSV and JSON exports gain purchase_date, store and format at the end.
+
 ## 1.5.0 - 2026-12-19
 - Card size slider in the toolbar. Each row fits as many cards as the screen allows and stretches them to fill the space; the size is remembered.
 

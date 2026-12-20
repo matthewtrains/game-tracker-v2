@@ -5,6 +5,8 @@ import time
 
 import requests
 
+from . import health
+
 CACHE_SECONDS = 3600
 WORKFLOW_FILE = "publish.yml"
 _lock = threading.Lock()
@@ -39,12 +41,17 @@ def _latest_published(repo):
     raise RuntimeError(f"GitHub API returned HTTP {r.status_code}")
 
 
+def update_check_enabled():
+    return os.environ.get("UPDATE_CHECK", "true").strip().lower() not in ("0", "false", "no", "off") \
+        and bool(build_info()["repo"]) and build_info()["commit"] != "dev"
+
+
 def version_info(force=False):
     info = build_info()
     notes = local_changelog()
     info["version"] = notes[0]["version"] if notes else None
     info.update(update_available=False, latest_commit=None, latest_date=None, check="skipped")
-    enabled = os.environ.get("UPDATE_CHECK", "true").strip().lower() not in ("0", "false", "no", "off")
+    enabled = update_check_enabled()
     if not enabled or not info["repo"] or info["commit"] == "dev":
         return info
     with _lock:
@@ -53,8 +60,10 @@ def version_info(force=False):
             try:
                 latest = _latest_published(info["repo"])
                 _cache["data"] = {"ok": True, "latest": latest}
+                health.record("update_check", True)
             except Exception as e:  # offline, rate limited, repo renamed...
                 _cache["data"] = {"ok": False, "error": str(e)[:200]}
+                health.record("update_check", False, str(e))
             _cache["at"] = time.time()
         cached = dict(_cache["data"])
         checked_at = _cache["at"]

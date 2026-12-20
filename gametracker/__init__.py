@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta
 from flask import Flask, g, jsonify, request, send_from_directory
 
 from . import db as dbm
-from . import demo, extras, sources, version
+from . import addons, demo, extras, health, sources, version
 
 LISTS = ["playing", "backlog", "preorder", "wishlist", "completed"]
 OWNED = ("playing", "backlog", "completed")
@@ -86,6 +86,9 @@ def create_app(config=None):
             demo.seed(conn, covers_dir)
         finally:
             conn.close()
+    addons.register(app)        # trash / undo delete, automatic backups, purchase details
+    # Lookup results are recorded for the source health panel. Demo mode never records (and never looks anything up).
+    health.configure(None if cfg["DEMO_MODE"] else db_path)
 
     # ------------------------------------------------------------ helpers --
     def get_db():
@@ -253,6 +256,10 @@ def create_app(config=None):
                 out["steam_appid"] = int(v) if v not in (None, "") else None
             except (TypeError, ValueError):
                 raise ApiError("Steam app id must be a number.")
+        try:
+            out.update(addons.clean_purchase_fields(data))
+        except addons.AddonError as e:
+            raise ApiError(e.message, e.status)
         if "event_id" in data:
             v = data["event_id"]
             if v in (None, "", 0, "0"):
@@ -351,6 +358,18 @@ def create_app(config=None):
         resp.headers["Cache-Control"] = "no-cache"
         return resp
 
+    @app.get("/sw.js")
+    def service_worker():
+        """Served from the root so it can control the whole app. The cache name follows the app version."""
+        with open(os.path.join(app.static_folder, "sw.js"), encoding="utf-8") as f:
+            text = f.read()
+        notes = version.local_changelog()
+        ver = (notes[0]["version"] if notes else "dev") + "-" + version.build_info()["short"]
+        resp = app.response_class(text.replace("__APP_VERSION__", ver), mimetype="text/javascript")
+        resp.headers["Service-Worker-Allowed"] = "/"
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
     @app.get("/covers/<path:name>")
     def covers(name):
         if not COVER_NAME_RE.match(name):
@@ -361,7 +380,7 @@ def create_app(config=None):
 
     # ---------------------------------------------------------------- api --
     @app.get("/api/health")
-    def health():
+    def health_check():
         get_db().execute("SELECT 1").fetchone()
         return jsonify({"status": "ok", "demo_mode": cfg["DEMO_MODE"]})
 
@@ -377,6 +396,21 @@ def create_app(config=None):
             "feed_token": auth["token"],            # only set when a password protects the app
             "steam_import": bool(cfg["STEAM_API_KEY"]),
         })
+
+    @app.get("/api/health/sources")
+    def sources_health():
+        if cfg["DEMO_MODE"]:
+            return jsonify({"sources": health.demo_status(), "demo": True})
+        return jsonify({"sources": health.status(get_db(), rawg_key=bool(cfg["RAWG_API_KEY"]),
+                                                 update_check=version.update_check_enabled())})
+
+    @app.post("/api/health/sources/test")
+    def sources_health_test():
+        if cfg["DEMO_MODE"]:
+            return jsonify({"results": health.demo_probe(), "sources": health.demo_status(), "demo": True})
+        results = health.probe(cfg)
+        return jsonify({"results": results, "sources": health.status(get_db(), rawg_key=bool(cfg["RAWG_API_KEY"]),
+                                                                      update_check=version.update_check_enabled())})
 
     @app.get("/api/version")
     def version_():
@@ -464,7 +498,8 @@ def create_app(config=None):
             fields.update(
                 title=info["title"], steam_appid=info["steam_appid"], cover=cover, release_date=info["release_date"],
                 platforms=json.dumps(info["platforms"]), genres=json.dumps(info["genres"]), metacritic=info["metacritic"],
-                description=info["description"], base_price=info["base_price"], platform="PC")
+                description=info["description"], base_price=info["base_price"], platform="PC",
+                store="Steam", format="digital")
         fields.update(clean_fields(data))     # anything the user typed wins over RAWG
         if not fields.get("title"):
             raise ApiError("Title is required.")

@@ -180,7 +180,8 @@ def seed(conn, covers_dir):
         dict(title="Emberfall: Ashes of the Ninth Sun", list="playing", priority=1, cover="demo-emberfall.svg",
              release_date=day(-210), platforms=["PC", "PlayStation 5", "Xbox Series S/X"],
              genres=["Action", "RPG"], metacritic=88, user_score=8.6, my_rating=9, platform="PC", edition="Standard",
-             price_paid=44.99, base_price=59.99, hltb_main=32.0, hltb_extra=51.5, hltb_complete=84.0,
+             price_paid=44.99, base_price=59.99, purchase_date=day(-190), store="Steam", format="digital",
+             hltb_main=32.0, hltb_extra=51.5, hltb_complete=84.0,
              notes="Stuck on the Cinder Warden. Try the frost build.",
              description="Nine suns once lit the realm of Vael. Eight have burned out. As the last Ashwalker, "
                          "cross a dying continent of cinder deserts and glass forests to rekindle the ninth "
@@ -188,6 +189,7 @@ def seed(conn, covers_dir):
         dict(title="The Lantern Keeper's Almanac", list="backlog", priority=0, cover="demo-lantern-keeper.svg",
              release_date=day(-400), platforms=["PC", "Nintendo Switch"], genres=["Adventure", "Simulation"],
              metacritic=81, user_score=7.9, platform="Nintendo Switch", edition="Standard", price_paid=19.99, base_price=24.99,
+             purchase_date=day(-45), store="Target", format="physical",
              hltb_main=14.5, hltb_extra=22.0, hltb_complete=36.0, notes="Cozy pick for the holidays.",
              description="Inherit a crumbling lighthouse on the island of Wick and keep its almanac: chart "
                          "tides, guide lost boats home and befriend the island's odd residents, one foggy "
@@ -197,6 +199,7 @@ def seed(conn, covers_dir):
              metacritic=76, user_score=7.2, my_rating=8.5, completion="extras",
              my_review="Short, sharp and stylish. The last act drags a little, but the soundtrack carries it.",
              platform="PC", edition="Standard", price_paid=12.49, base_price=29.99,
+             purchase_date=day(-400), store="GOG", format="digital",
              hltb_main=9.0, hltb_extra=15.0, hltb_complete=27.5, completed_at=day(-20),
              notes="Finished the Midnight Circuit. Soundtrack is great.",
              description="Outrun the grid. A synth-soaked arcade racer where every drift charges your "
@@ -206,6 +209,7 @@ def seed(conn, covers_dir):
              release_date=day(24), platforms=["PlayStation 5", "Xbox Series S/X", "PC"],
              genres=["Adventure", "Strategy"], metacritic=None, platform="PlayStation 5",
              edition="Steelbook Edition", price_paid=79.99, base_price=69.99,
+             purchase_date=day(-30), store="GameStop", format="physical",
              notes="Steelbook pre-ordered. Ships release week.",
              description="Captain the survey ship Starwake through an uncharted ring system, trading, "
                          "mapping and making first contact along the way.\n\nA fictional game created for "

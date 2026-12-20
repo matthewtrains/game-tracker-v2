@@ -16,6 +16,8 @@ from urllib.parse import urlparse
 
 import requests
 
+from . import health
+
 UA = {"User-Agent": "game-tracker (self-hosted; +https://github.com/matthewtrains/game-tracker-v2)"}
 RAWG_BASE = "https://api.rawg.io/api"
 MAX_COVER_BYTES = 12 * 1024 * 1024
@@ -23,6 +25,10 @@ MAX_COVER_BYTES = 12 * 1024 * 1024
 
 class SourceError(Exception):
     pass
+
+
+class NotFound(SourceError):
+    """The source answered fine but has no such game. Counts as a healthy lookup."""
 
 
 # ----------------------------------------------------------------- RAWG ----
@@ -35,7 +41,7 @@ def _rawg_get(path, key, **params):
     if r.status_code in (401, 403):
         raise SourceError("RAWG rejected the API key. Check RAWG_API_KEY.")
     if r.status_code == 404:
-        raise SourceError("RAWG has no game with that id.")
+        raise NotFound("RAWG has no game with that id.")
     if r.status_code != 200:
         raise SourceError(f"RAWG returned HTTP {r.status_code}.")
     try:
@@ -68,11 +74,13 @@ def _rawg_summary(g):
     }
 
 
+@health.tracked("rawg")
 def rawg_search(query, key):
     data = _rawg_get("/games", key, search=query, page_size=12)
     return [_rawg_summary(g) for g in data.get("results") or []]
 
 
+@health.tracked("rawg")
 def rawg_details(rawg_id, key):
     g = _rawg_get(f"/games/{int(rawg_id)}", key)
     out = _rawg_summary(g)
@@ -137,6 +145,7 @@ def _hltb_search(title):
     return HowLongToBeat().search(title)
 
 
+@health.tracked("hltb")
 def hltb_lookup(title, timeout=25):
     """Returns {"status": "ok"|"not_found"|"error", ...}. Never raises."""
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
@@ -198,6 +207,7 @@ def _steam_score(query, name):
     return score
 
 
+@health.tracked("steam_price")
 def steam_base_price(title, country="US"):
     """Look up the regular (non-sale) list price of the base game on Steam.
 
@@ -250,6 +260,7 @@ def steam_base_price(title, country="US"):
     return out
 
 
+@health.tracked("steam_search")
 def steam_search(query, country="US"):
     """Search the Steam store by name. Needs no key. Returns the same shape as rawg_search."""
     try:
@@ -283,6 +294,7 @@ def _steam_date(text):
     return None
 
 
+@health.tracked("steam_search")
 def steam_details(appid, country="US"):
     """Title, release date, genres, description and list price of one Steam app."""
     appid = int(appid)
@@ -295,7 +307,7 @@ def steam_details(appid, country="US"):
         raise SourceError(f"Could not reach the Steam store ({e.__class__.__name__}).")
     d = entry.get("data")
     if not entry.get("success") or not isinstance(d, dict) or not d.get("name"):
-        raise SourceError("Steam has no store page for that game in this region.")
+        raise NotFound("Steam has no store page for that game in this region.")
     p = d.get("platforms") or {}
     desc = d.get("short_description") or ""
     desc = html.unescape(re.sub(r"<[^>]+>", "", desc.replace("<br>", "\n").replace("<br />", "\n"))).strip()
@@ -329,6 +341,7 @@ def _mc_get(path, **params):
     return r.json()
 
 
+@health.tracked("metacritic")
 def metacritic_lookup(title):
     """Find a game on Metacritic and return its user score (0-10).
 
