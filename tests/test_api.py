@@ -186,6 +186,7 @@ def test_rawg_search_add_and_cover_cache(make_app, monkeypatch):
     assert os.path.exists(os.path.join(app.config["COVERS_DIR"], "rawg-3498.jpg"))   # cached on disk
     cover = client.get(g["cover_url"])
     assert cover.status_code == 200 and cover.data.startswith(b"\xff\xd8") and cover.mimetype == "image/jpeg"
+    cover.close()       # releases the file; Windows cannot delete a file that is still open
     # HowLongToBeat unknown -> falls back to RAWG's average playtime
     assert g["time_to_beat"] == {"source": "rawg", "main": 21, "extra": None, "complete": None, "status": None, "checked_at": None}
     # the secret never appears in anything sent to the browser

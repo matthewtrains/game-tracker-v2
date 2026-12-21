@@ -3,7 +3,6 @@
 Everything here is self-contained. `register(app)` wires it into the Flask app
 and must be called after `extras.setup_auth(...)` and after `dbm.migrate(...)`.
 """
-import fcntl
 import json
 import os
 import re
@@ -17,18 +16,37 @@ from datetime import date, datetime, timedelta
 from flask import Blueprint, current_app, jsonify, request, send_file
 
 from . import db as dbm
+
+try:                        # Linux and macOS (the Docker image)
+    import fcntl
+except ImportError:         # Windows, e.g. running the app or its tests outside Docker
+    fcntl = None
+    import msvcrt
 from . import playthroughs as pts
 
 TRASH_DAYS = 30
 OWNED = ("playing", "backlog", "completed")
 FORMATS = ("digital", "physical")
-EXTRA_GAME_COLUMNS = {"purchase_date": "TEXT", "store": "TEXT", "format": "TEXT"}
+EXTRA_GAME_COLUMNS = ("purchase_date", "store", "format")      # declared in db.SCHEMA["games"]
 BACKUP_RE = re.compile(r"^gametracker-\d{4}-\d{2}-\d{2}\.zip$")
 FILE_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 CHECK_SECONDS = 3600
 STATE = {"last_ok": None, "last_error": None, "pid": None}
 _lock = threading.Lock()
+
+
+def _lock_exclusive(f):
+    """Block until this process holds the lock on the open file `f`; released when `f` is closed."""
+    if fcntl is not None:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        return
+    while True:             # msvcrt.LK_LOCK gives up after about 10 seconds, so keep asking
+        try:
+            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+            return
+        except OSError:
+            continue
 
 
 class AddonError(Exception):
@@ -39,13 +57,17 @@ class AddonError(Exception):
 
 # ------------------------------------------------------------------ schema --
 def ensure_schema(conn):
-    """Idempotent. Adds the trash table and the purchase columns if they are missing."""
-    conn.execute("CREATE TABLE IF NOT EXISTS trash (id INTEGER PRIMARY KEY AUTOINCREMENT, game_id INTEGER, "
-                 "title TEXT, payload TEXT NOT NULL, deleted_at TEXT)")
+    """Idempotent. Adds the trash table and the purchase columns if they are missing.
+
+    The definitions come from db.SCHEMA, so there is only one place that says what they look like.
+    """
+    body = ", ".join(f'"{c}" {d}' for c, d in dbm.SCHEMA["trash"])
+    conn.execute(f"CREATE TABLE IF NOT EXISTS trash ({body})")
     have = {r[1] for r in conn.execute("PRAGMA table_info(games)")}
-    for col, typ in EXTRA_GAME_COLUMNS.items():
+    definitions = dict(dbm.SCHEMA["games"])
+    for col in EXTRA_GAME_COLUMNS:
         if col not in have:
-            conn.execute(f'ALTER TABLE games ADD COLUMN "{col}" {typ}')
+            conn.execute(f'ALTER TABLE games ADD COLUMN "{col}" {definitions[col]}')
     conn.commit()
 
 
@@ -298,7 +320,7 @@ def run_backup(app, only_if_due=False):
     try:
         os.makedirs(folder, exist_ok=True)
         with open(os.path.join(folder, ".lock"), "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            _lock_exclusive(lock)
             if only_if_due and not backup_due(folder):
                 return None
             name = make_backup(app.config["DB_PATH"], app.config["COVERS_DIR"], folder,

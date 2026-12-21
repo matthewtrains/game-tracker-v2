@@ -839,12 +839,26 @@
     // --- my playtime ---
     const playBox = h("div", {});
     let wasComplete = false;
+    /** The chips under the cover: list, scores, my rating, completion, release date, genres, platforms. */
+    const chipsBox = h("div", { class: "chips", id: "detail-chips" });
+    function drawChips() {
+      fill(chipsBox,
+        h("span", { class: "chip", text: LIST_LABEL[g.list] }),
+        userChip(g, true), criticChip(g, true),
+        g.my_rating !== null && g.my_rating !== undefined ? h("span", { class: "chip mine", text: `My rating ${Number(g.my_rating).toFixed(1).replace(/\.0$/, "")}` }) : null,
+        g.completion && COMPLETION[g.completion] ? h("span", { class: "chip" + (g.completion === "abandoned" ? " dropped" : " finished"), text: COMPLETION[g.completion] }) : null,
+        g.active_playthrough && g.active_playthrough.number > 1 ? h("span", { class: "chip run", text: `Playthrough #${g.active_playthrough.number}` }) : null,
+        g.release_date ? h("span", { class: "chip", text: niceDate(g.release_date) }) : null,
+        g.genres.map((n) => h("span", { class: "chip", text: n })),
+        g.platforms.map((n) => h("span", { class: "chip", text: n })));
+    }
+    drawChips();
     /** Re-read the game after a playthrough change and redraw, keeping any unsaved edits in the form. */
     async function reloadDetail() {
       const d = await api(`/api/games/${g.id}`);
       g = d.game; sessions = d.sessions; runs = d.playthroughs || [];
       f.list.value = g.list;                 // the Save button sends this field, so keep it in step; other unsaved edits stay
-      drawPlay(); drawRuns();
+      drawChips(); drawPlay(); drawRuns();
     }
     /** Mark completed / abandon / replay / reopen, keep the open window in step, and offer Undo where it makes sense. */
     async function runAction(kind, offerUndo) {
@@ -1063,14 +1077,7 @@
     const body = [
       h("img", { class: "big-cover", id: "detail-cover", src: asset(g.cover_url), alt: `Cover art for ${g.title}`, onerror: (ev) => { if (!ev.target.dataset.fb) { ev.target.dataset.fb = "1"; ev.target.src = PLACEHOLDER; } } }),
       coverTools,
-      h("div", { class: "chips" },
-        h("span", { class: "chip", text: LIST_LABEL[g.list] }),
-        userChip(g, true), criticChip(g, true),
-        g.my_rating !== null && g.my_rating !== undefined ? h("span", { class: "chip mine", text: `My rating ${Number(g.my_rating).toFixed(1).replace(/\.0$/, "")}` }) : null,
-        g.completion && COMPLETION[g.completion] ? h("span", { class: "chip" + (g.completion === "abandoned" ? " dropped" : " finished"), text: COMPLETION[g.completion] }) : null,
-        g.release_date ? h("span", { class: "chip", text: niceDate(g.release_date) }) : null,
-        g.genres.map((n) => h("span", { class: "chip", text: n })),
-        g.platforms.map((n) => h("span", { class: "chip", text: n }))),
+      chipsBox,
       g.description ? h("div", { class: "desc", id: "detail-desc", text: g.description }) : h("p", { class: "hint", text: "No description yet. You can add one below." }),
 
       h("div", { class: "panel" },

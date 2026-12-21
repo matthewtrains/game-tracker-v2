@@ -179,6 +179,18 @@ def create_app(config=None):
             raise ApiError(f"{label} must be between 0 and 999999.")
         return n
 
+    def clean_score(v, label, top):
+        """A score from 0 to `top` with one decimal, or None for empty."""
+        if v is None or v == "":
+            return None
+        try:
+            v = round(float(v), 1)
+        except (TypeError, ValueError):
+            raise ApiError(f"{label} must be a number.")
+        if not 0 <= v <= top:
+            raise ApiError(f"{label} must be between 0 and {top}.")
+        return v
+
     def clean_date(v, label):
         if v is None or v == "":
             return None
@@ -228,29 +240,9 @@ def create_app(config=None):
                     raise ApiError("Metacritic score must be between 0 and 100.")
                 out["metacritic"] = v
         if "user_score" in data:
-            v = data["user_score"]
-            if v is None or v == "":
-                out["user_score"] = None
-            else:
-                try:
-                    v = round(float(v), 1)
-                except (TypeError, ValueError):
-                    raise ApiError("User score must be a number.")
-                if not 0 <= v <= 10:
-                    raise ApiError("User score must be between 0 and 10.")
-                out["user_score"] = v
+            out["user_score"] = clean_score(data["user_score"], "User score", 10)
         if "my_rating" in data:
-            v = data["my_rating"]
-            if v is None or v == "":
-                out["my_rating"] = None
-            else:
-                try:
-                    v = round(float(v), 1)
-                except (TypeError, ValueError):
-                    raise ApiError("My rating must be a number.")
-                if not 0 <= v <= 10:
-                    raise ApiError("My rating must be between 0 and 10.")
-                out["my_rating"] = v
+            out["my_rating"] = clean_score(data["my_rating"], "My rating", 10)
         if "completion" in data:
             v = data["completion"] or None
             if v is not None and v not in COMPLETIONS:
@@ -373,17 +365,7 @@ def create_app(config=None):
                 raise ApiError(f"Completion must be one of: {', '.join(pts.COMPLETIONS)}.")
             out["completion"] = v
         if "rating" in data:
-            v = data["rating"]
-            if v is None or v == "":
-                out["rating"] = None
-            else:
-                try:
-                    v = round(float(v), 1)
-                except (TypeError, ValueError):
-                    raise ApiError("Rating must be a number.")
-                if not 0 <= v <= 10:
-                    raise ApiError("Rating must be between 0 and 10.")
-                out["rating"] = v
+            out["rating"] = clean_score(data["rating"], "Rating", 10)
         if out.get("status") == "playing":
             out.setdefault("finished_on", None)
         if out.get("status") == "abandoned":

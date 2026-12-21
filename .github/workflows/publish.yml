@@ -3,11 +3,14 @@ name: Test and publish image
 on:
   push:
     branches: [main]
+  pull_request:            # pull requests run the tests and smoke test only; nothing is published
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
   group: publish-${{ github.ref }}
-  cancel-in-progress: false
+  # A newer push to the same pull request replaces the run in progress; runs on main always finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   REGISTRY: ghcr.io
@@ -42,6 +45,7 @@ jobs:
 
   publish:
     needs: test
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read

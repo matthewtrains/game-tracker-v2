@@ -2,6 +2,11 @@
 
 Newest first. The app reads this file to show "What's new" in the footer.
 
+## 1.8.1 - 2026-12-21
+- The chips at the top of a game's details window (list, rating, completion, playthrough) now update straight away after Replay, Mark completed, Abandon or Reopen.
+- The app and its tests now also run on Windows outside Docker (backups use a Windows file lock there).
+- Pull requests are now tested automatically before they are merged; only changes on main publish a new image.
+
 ## 1.8.0 - 2026-12-21
 - Playthroughs: a game can now be played more than once. Each run has its own start and finish dates, status (in progress, completed or abandoned), how far you took it, rating and review, all in a new Playthroughs section of the details window.
 - Replay starts playthrough #2 (and so on) and moves the game to Now Playing. Mark completed, or the new Abandon button, closes the run in progress and moves the game to Completed. Reopen and Undo put the last run back in progress instead of starting a new one. New play sessions go to the run in progress.
