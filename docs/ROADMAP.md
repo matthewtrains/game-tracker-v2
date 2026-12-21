@@ -2,12 +2,33 @@
 
 Not built yet. Written down on 2026-12-21 so the next work session can pick them up.
 
-## 1. Mark a game as completed from anywhere (requested)
+## 1. Completed games fill the progress bar (requested, highest priority)
+
+Problem: the progress bar under "My playtime" compares logged hours with the HowLongToBeat time, so a game finished faster than usual stays at, say, 64% even though it is done.
+
+Wanted behaviour
+- When a game is completed, its progress bar shows as full and green, whatever the logged hours are. "Completed" means the game is in the Completed list, or its completion type is main story, main + extras or 100%.
+- Add a fancy finish: a soft shimmer sweep across the bar, a subtle glow, and a check mark in the label, for example "Completed in 9h (typical 14h)". The animation plays once when the details window opens, then rests. It must respect prefers-reduced-motion (no animation, just the solid green bar and the check mark).
+- Abandoned games keep an honest bar (muted amber or grey, real percentage) and the label "Abandoned at 4h".
+- Same treatment on the card (small bar) and in the details window, in the Completed list and anywhere else the bar appears.
+- Games that are not completed keep today's behaviour, including the existing green "done" colour when logged hours reach 100%.
+
+Technical notes
+- Front end only. progressBar(g) in gametracker/static/app.js already builds the bar and adds a "done" class at 100%; extend it so a completed game forces pct = 100 and adds a "complete" class, and change the label text.
+- Styles go in gametracker/static/style.css (.progress.complete, a ::after shimmer with a CSS keyframe animation, a green glow via box-shadow, and a @media (prefers-reduced-motion: reduce) block that disables the animation).
+- Needs the game's list and completion fields, which the games API already returns. No database change.
+- Check in the demo: the fictional completed game (Neon Harbor style example) should show the effect.
+
+## 2. Mark a game as completed from anywhere (requested)
 
 Problem: finishing a game much faster than the usual time to beat should never get in the way of marking it completed.
 
+Current state (read from app.js on 2026-12-21)
+- Done buttons exist on Now Playing and Backlog cards only. Pre-orders offer Released and Play, and Wishlist offers Pre-order and Bought.
+- There is no completion control under "My playtime" in the details window.
+
 Wanted behaviour
-- A "Mark completed" action on every card and in the details window, from any list (Now Playing, Backlog, Pre-orders, Wishlist), not only from Now Playing. It moves the game to Completed and sets the completion date to today.
+- A "Mark completed" action on every card and in the details window, from any list (Now Playing, Backlog, Pre-orders, Wishlist). It moves the game to Completed and sets the completion date to today.
 - It must work no matter how few hours are logged. Progress against the HowLongToBeat time is only informational and never blocks or prompts.
 - A small completion form: completion date (defaults to today), "Finished in" hours (defaults to the logged total; optional), and the existing completion type (main story, main + extras, 100%, abandoned).
 - Show the result next to the typical time, for example "Finished in 9h (typical 14h)", on the card and in details.
@@ -17,10 +38,9 @@ Wanted behaviour
 Technical notes
 - Reuse POST /api/games/<id>/move with list=completed (it already sets completed_at) and the existing completion field.
 - New optional column finished_minutes INTEGER on games (additive migration in db.py SCHEMA); expose it in game JSON, exports and demo data.
-- To check first: whether Backlog and Wishlist cards currently offer a Done / Mark completed button. The README lists Play, Done, Released, Replay, Pre-order and Bought as the one-click moves.
 - Tests: marking completed from each list, with zero logged minutes, with finished_minutes set and unset; completion date defaults and validation.
 
-## 2. HTTPS when opening the app by IP address
+## 3. HTTPS when opening the app by IP address
 
 Plan
 - Private LAN IP (for example 192.168.x.x): no public certificate authority will issue for it. Use a private CA such as mkcert, create a certificate that lists the IP, and install the root certificate on each phone and computer. On iOS also enable full trust in Certificate Trust Settings.
