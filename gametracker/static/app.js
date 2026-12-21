@@ -183,17 +183,19 @@
     const main = goal[1];
     const abandoned = g.completion === "abandoned";
     const completed = !abandoned && (g.list === "completed" || g.completion === "main" || g.completion === "extras" || g.completion === "complete");
-    if (!completed && !main && !g.played_minutes) return null;
-    const played = g.played_minutes / 60;
+    // A finished run shows the time of the newest run; anything else shows time not yet part of a finished run.
+    const mins = (completed || abandoned ? g.latest_minutes : g.current_minutes) ?? g.played_minutes ?? 0;
+    if (!completed && !main && !mins) return null;
+    const played = mins / 60;
     const pct = completed ? 100 : main ? Math.min(100, (played / main) * 100) : 0;
     let label;
     if (completed) {
       label = [h("span", { class: "tick", "aria-hidden": "true", text: "✓" }),
-        (g.played_minutes ? `Completed in ${dur(g.played_minutes)}` : "Completed") + (main ? ` (typical ${hours(main)})` : "")];
+        (mins ? `Completed in ${dur(mins)}` : "Completed") + (main ? ` (typical ${hours(main)})` : "")];
     } else if (abandoned) {
-      label = `Abandoned at ${dur(g.played_minutes)}`;
+      label = `Abandoned at ${dur(mins)}`;
     } else {
-      label = main ? `${dur(g.played_minutes)} of ${hours(main)} ${goal[0]}` : `${dur(g.played_minutes)} played`;
+      label = main ? `${dur(mins)} of ${hours(main)} ${goal[0]}` : `${dur(mins)} played`;
     }
     const cls = "progress" + (completed ? " complete" + (animate ? " fresh" : "") : abandoned ? " abandoned" : pct >= 100 ? " done" : "");
     const showBar = completed || main;
@@ -496,6 +498,8 @@
     const mineChips = [];
     if (g.my_rating !== null && g.my_rating !== undefined) mineChips.push(h("span", { class: "chip mine", title: "My rating (out of 10)", text: `Me ${Number(g.my_rating).toFixed(1).replace(/\.0$/, "")}` }));
     if (g.completion && COMPLETION[g.completion]) mineChips.push(h("span", { class: "chip" + (g.completion === "abandoned" ? " dropped" : " finished"), text: COMPLETION[g.completion] }));
+    if (g.active_playthrough && g.active_playthrough.number > 1) mineChips.push(h("span", { class: "chip run", title: "Replay in progress", text: `Run ${g.active_playthrough.number}` }));
+    else if (g.completion_count > 1) mineChips.push(h("span", { class: "chip run", title: "Times completed", text: `Finished ${g.completion_count}×` }));
     const score = userChip(g) || criticChip(g);
     if (score) chips.push(score);
     chips.push(...mineChips);
@@ -504,8 +508,20 @@
     const moves = (MOVES[g.list] || []).map(([label, target, primary]) => h("button", {
       class: "btn" + (primary ? " btn-primary" : ""), type: "button", "data-move": target,
       onclick: stop((ev) => busy(ev.currentTarget, async () => {
-        await api(`/api/games/${g.id}/move`, { method: "POST", body: { list: target } });
-        toast(`Moved “${g.title}” to ${LIST_LABEL[target]}.`);
+        if (g.list === "completed" && target === "playing") {
+          // Replay starts a new playthrough rather than reopening the finished one.
+          const r = await api(`/api/games/${g.id}/replay`, { method: "POST" });
+          const run = r.game.active_playthrough;
+          toast(`Started playthrough #${run ? run.number : ""} of “${g.title}”.`);
+        } else if (target === "completed") {
+          const before = g.list;
+          await api(`/api/games/${g.id}/finish`, { method: "POST", body: { status: "completed" } });
+          toast(`Marked “${g.title}” completed.`, false, { label: "Undo", ms: 10000,
+            run: () => api(`/api/games/${g.id}/reopen`, { method: "POST", body: { list: before } }).then(() => loadAll()).catch(fail) });
+        } else {
+          await api(`/api/games/${g.id}/move`, { method: "POST", body: { list: target } });
+          toast(`Moved “${g.title}” to ${LIST_LABEL[target]}.`);
+        }
         await loadAll();
       })),
     }, label));
@@ -733,6 +749,7 @@
     const dlg = $("detail-dialog");
     let g = data.game;
     let sessions = data.sessions;
+    let runs = data.playthroughs || [];       // newest first
     let dirty = false;
     const markDirty = () => { dirty = true; };
 
@@ -822,41 +839,134 @@
     // --- my playtime ---
     const playBox = h("div", {});
     let wasComplete = false;
-    /** Move this game with the normal move endpoint, keep the open window in step, and offer Undo for 10 seconds. */
-    async function moveFromDetail(target, offerUndo) {
-      const before = g.list;
-      const r = await api(`/api/games/${g.id}/move`, { method: "POST", body: { list: target } });
-      g.list = r.game.list; g.completed_at = r.game.completed_at;
+    /** Re-read the game after a playthrough change and redraw, keeping any unsaved edits in the form. */
+    async function reloadDetail() {
+      const d = await api(`/api/games/${g.id}`);
+      g = d.game; sessions = d.sessions; runs = d.playthroughs || [];
       f.list.value = g.list;                 // the Save button sends this field, so keep it in step; other unsaved edits stay
-      drawPlay();
-      if (offerUndo) toast(`${target === "completed" ? "Marked" : "Moved"} ${g.title} ${target === "completed" ? "completed" : "to " + LIST_LABEL[target]}.`, false,
-        { label: "Undo", ms: 10000, run: () => moveFromDetail(before, false).then(() => loadAll()).catch(fail) });
+      drawPlay(); drawRuns();
+    }
+    /** Mark completed / abandon / replay / reopen, keep the open window in step, and offer Undo where it makes sense. */
+    async function runAction(kind, offerUndo) {
+      const before = g.list;
+      if (kind === "finish" || kind === "abandon") {
+        await api(`/api/games/${g.id}/finish`, { method: "POST", body: { status: kind === "abandon" ? "abandoned" : "completed" } });
+      } else if (kind === "replay") {
+        await api(`/api/games/${g.id}/replay`, { method: "POST" });
+      } else {
+        await api(`/api/games/${g.id}/reopen`, { method: "POST", body: { list: "playing" } });
+      }
+      await reloadDetail();
+      const run = runs[0];
+      const msg = kind === "finish" ? `Marked ${g.title} completed.` : kind === "abandon" ? `Marked ${g.title} abandoned.`
+        : kind === "replay" ? `Started playthrough #${run ? run.number : 1} of ${g.title}.` : `Reopened ${g.title}.`;
+      if (offerUndo && (kind === "finish" || kind === "abandon")) {
+        toast(msg, false, { label: "Undo", ms: 10000, run: () => api(`/api/games/${g.id}/reopen`, { method: "POST", body: { list: before } })
+          .then(() => reloadDetail()).then(() => loadAll()).catch(fail) });
+      } else if (offerUndo) toast(msg);
       await loadAll();
     }
     const sessionList = h("ul", { class: "session-list", id: "session-list" });
     function drawPlay() {
       const total = sessions.reduce((n, s) => n + s.minutes, 0);
-      const bar = progressBar({ played_minutes: total, time_to_beat: g.time_to_beat, completion: g.completion, list: g.list }, !wasComplete);
+      const byRun = Object.fromEntries(runs.map((r) => [r.id, r]));
+      const unfinished = sessions.filter((s) => !byRun[s.playthrough_id] || byRun[s.playthrough_id].status === "playing").reduce((n, s) => n + s.minutes, 0);
+      const latestRun = runs[0];
+      const latest = latestRun ? sessions.filter((s) => s.playthrough_id === latestRun.id).reduce((n, s) => n + s.minutes, 0) : total;
+      const bar = progressBar({ played_minutes: total, current_minutes: unfinished, latest_minutes: latest, time_to_beat: g.time_to_beat, completion: g.completion, list: g.list }, !wasComplete);
       wasComplete = !!(bar && bar.querySelector(".progress.complete"));       // the shimmer plays once, when the bar first fills
-      const done = g.list === "completed";
-      fill(playBox, 
+      const activeRun = runs.find((r) => r.status === "playing");
+      const done = g.list === "completed" && !activeRun;
+      const buttons = done
+        ? [h("button", { class: "btn btn-primary", type: "button", id: "replay", onclick: (ev) => busy(ev.currentTarget, () => runAction("replay", true)) }, "Replay"),
+          h("button", { class: "btn", type: "button", id: "mark-completed", "data-move": "playing", title: "Undo the last finish and keep playing that run",
+            onclick: (ev) => busy(ev.currentTarget, () => runAction("reopen", true)) }, "Reopen")]
+        : [h("button", { class: "btn btn-primary", type: "button", id: "mark-completed", "data-move": "completed",
+            onclick: (ev) => busy(ev.currentTarget, () => runAction("finish", true)) }, "Mark completed"),
+          h("button", { class: "btn", type: "button", id: "mark-abandoned", onclick: (ev) => busy(ev.currentTarget, () => runAction("abandon", true)) }, "Abandon")];
+      fill(playBox,
         h("div", { class: "meta" }, h("span", {}, "Total played ", h("strong", { id: "play-total", text: dur(total) })),
+          activeRun && runs.length > 1 ? h("span", {}, `Playthrough #${activeRun.number} `, h("strong", { text: dur(unfinished) })) : null,
           h("span", { text: `${sessions.length} session${sessions.length === 1 ? "" : "s"}` })),
         h("div", { class: "progress-row" },
           bar || h("p", { class: "hint", text: "Log a session to start tracking progress." }),
-          h("button", { class: "btn" + (done ? "" : " btn-primary"), type: "button", id: "mark-completed", "data-move": done ? "playing" : "completed",
-            onclick: (ev) => busy(ev.currentTarget, () => moveFromDetail(done ? "playing" : "completed", true)) }, done ? "Reopen" : "Mark completed")));
+          h("div", { class: "btn-row" }, buttons)));
       sessionList.replaceChildren(...sessions.map((s) => h("li", {},
         h("span", { class: "when", text: s.date ? niceDate(s.date) : "No date" }),
+        runs.length > 1 && byRun[s.playthrough_id] ? h("span", { class: "chip run", title: "Playthrough", text: `#${byRun[s.playthrough_id].number}` }) : null,
         h("span", { class: "dur", text: dur(s.minutes) }),
         h("span", { class: "what", text: s.note || "" }),
         h("button", { class: "btn btn-danger", type: "button", "aria-label": `Remove session from ${s.date ? niceDate(s.date) : "an unknown date"}`, onclick: (ev) => busy(ev.currentTarget, async () => {
           await api(`/api/sessions/${s.id}`, { method: "DELETE" });
           sessions = sessions.filter((x) => x.id !== s.id);
-          drawPlay();
+          drawPlay(); drawRuns();
           refresh();
         }) }, "Remove"))));
     }
+    // --- playthroughs: each run has its own dates, status, rating and review, saved straight away ---
+    const runsBox = h("div", { id: "playthroughs" });
+    // Before the first playthrough, the rating fields work as they always did (saved with Save).
+    const ratingPanel = h("div", { id: "game-rating" },
+      h("div", { class: "form-grid" },
+        h("label", {}, "My rating (0 to 10)", f.my_rating),
+        h("label", {}, "How far I took it", f.completion),
+        h("label", { class: "full" }, "My review", f.my_review)),
+      h("p", { class: "hint", text: "Saved when you press Save." }));
+    const STATUS_LABEL = { playing: "In progress", completed: "Completed", abandoned: "Abandoned" };
+    function runEditor(r) {
+      const minutes = sessions.filter((s) => s.playthrough_id === r.id).reduce((n, s) => n + s.minutes, 0);
+      const e = {
+        label: h("input", { type: "text", value: r.label || "", maxlength: "100", placeholder: `Playthrough #${r.number}` }),
+        started_on: h("input", { type: "date", value: r.started_on || "", max: "9999-12-31" }),
+        finished_on: h("input", { type: "date", value: r.finished_on || "", max: "9999-12-31" }),
+        status: h("select", {}, Object.entries(STATUS_LABEL).map(([v, t]) => h("option", { value: v, selected: r.status === v, text: t }))),
+        completion: h("select", {}, h("option", { value: "", text: "Not set" }),
+          Object.entries(COMPLETION).filter(([v]) => v !== "abandoned").map(([v, t]) => h("option", { value: v, selected: r.completion === v, text: t }))),
+        rating: h("input", { type: "number", value: r.rating ?? "", min: "0", max: "10", step: "0.5", inputmode: "decimal", placeholder: "0 to 10" }),
+        review: h("textarea", { rows: "2", placeholder: "What did you think this time?" }),
+      };
+      e.review.value = r.review || "";
+      const hint = h("p", { class: "hint" });
+      const saveRun = h("button", { class: "btn btn-primary", type: "button", "data-run-save": r.id, onclick: (ev) => busy(ev.currentTarget, async () => {
+        try {
+          await api(`/api/playthroughs/${r.id}`, { method: "PATCH", body: {
+            label: e.label.value, started_on: e.started_on.value || null, finished_on: e.finished_on.value || null, status: e.status.value,
+            completion: e.completion.value || null, rating: e.rating.value === "" ? null : e.rating.value, review: e.review.value } });
+          await reloadDetail();
+          toast(`Saved playthrough #${r.number}.`);
+          refresh();
+        } catch (err) { hint.className = "hint err"; hint.textContent = err.message; }
+      }) }, "Save playthrough");
+      const delRun = h("button", { class: "btn btn-danger", type: "button", "data-run-delete": r.id, onclick: (ev) => busy(ev.currentTarget, async () => {
+        if (!confirm(`Delete playthrough #${r.number}? Its play sessions are kept.`)) return;
+        await api(`/api/playthroughs/${r.id}`, { method: "DELETE" });
+        await reloadDetail();
+        refresh();
+      }) }, "Delete");
+      const title = `#${r.number}${r.label ? " · " + r.label : ""}`;
+      const summary = [STATUS_LABEL[r.status], r.completion ? COMPLETION[r.completion] : null, minutes ? dur(minutes) : null,
+        r.rating !== null && r.rating !== undefined ? `rated ${Number(r.rating).toFixed(1).replace(/\.0$/, "")}` : null,
+        r.started_on ? niceDate(r.started_on) + (r.finished_on ? " to " + niceDate(r.finished_on) : "") : null].filter(Boolean).join(" · ");
+      return h("details", { class: "run", "data-run": r.id, open: r === runs[0] },
+        h("summary", {}, h("b", { text: title }), h("span", { class: "muted", text: summary })),
+        h("div", { class: "form-grid" },
+          h("label", {}, "Name", e.label), h("label", {}, "Status", e.status),
+          h("label", {}, "Started", e.started_on), h("label", {}, "Finished", e.finished_on),
+          h("label", {}, "How far I took it", e.completion), h("label", {}, "My rating (0 to 10)", e.rating),
+          h("label", { class: "full" }, "My review", e.review)),
+        h("div", { class: "btn-row" }, saveRun, delRun), hint);
+    }
+    function drawRuns() {
+      if (!runs.length) {
+        fill(runsBox, h("p", { class: "hint", text: "Your first playthrough starts when you rate the game, mark it completed, or press Replay." }));
+        ratingPanel.hidden = false;
+        return;
+      }
+      ratingPanel.hidden = true;      // with playthroughs, the rating and review live on each run
+      fill(runsBox, ...runs.map(runEditor),
+        h("p", { class: "hint", text: "The game’s rating, review and completion follow its newest playthrough." }));
+    }
+    drawRuns();
     drawPlay();
     const sDate = h("input", { type: "date", value: localISO(), max: "9999-12-31" });
     const sHours = h("input", { type: "number", min: "0", max: "24", step: "1", inputmode: "numeric", placeholder: "0" });
@@ -866,7 +976,7 @@
       const r = await api(`/api/games/${g.id}/sessions`, { method: "POST", body: { date: sDate.value || null, hours: sHours.value || 0, minutes: sMins.value || 0, note: sNote.value } });
       sessions = [r.session, ...sessions].sort((a, b) => (b.date || "").localeCompare(a.date || "") || b.id - a.id);
       sHours.value = ""; sMins.value = ""; sNote.value = "";
-      drawPlay();
+      drawPlay(); drawRuns();
       refresh();
     }) }, "Log session");
 
@@ -879,11 +989,11 @@
         base_price: f.base_price.value === "" ? null : f.base_price.value,
         metacritic: f.metacritic.value === "" ? null : f.metacritic.value,
         user_score: f.user_score.value === "" ? null : f.user_score.value,
-        my_rating: f.my_rating.value === "" ? null : f.my_rating.value,
-        completion: f.completion.value || null, my_review: f.my_review.value,
         platforms: f.platforms.value, genres: f.genres.value,
         description: f.description.value, notes: f.notes.value, priority: f.priority.checked, steam_appid: steamAppId,
       };
+      if (!runs.length) Object.assign(payload, { my_rating: f.my_rating.value === "" ? null : f.my_rating.value,
+        completion: f.completion.value || null, my_review: f.my_review.value });
       if (!payload.title) { f.title.focus(); throw new Error("Title is required."); }
       await api(`/api/games/${g.id}`, { method: "PATCH", body: payload });
       await api(`/api/games/${g.id}/purchase`, { method: "PATCH", body: { purchase_date: f.purchase_date.value || null, store: f.store.value, format: format || null } });
@@ -974,13 +1084,8 @@
         sessionList,
         h("p", { class: "hint", text: "Sessions are saved as soon as you log or remove them." })),
 
-      h("div", { class: "panel" },
-        h("h3", { text: "My rating and review" }),
-        h("div", { class: "form-grid" },
-          h("label", {}, "My rating (0 to 10)", f.my_rating),
-          h("label", {}, "How far I took it", f.completion),
-          h("label", { class: "full" }, "My review", f.my_review)),
-        h("p", { class: "hint", text: "Saved when you press Save." })),
+      h("div", { class: "panel", id: "playthrough-panel" },
+        h("h3", { text: "Playthroughs" }), runsBox, ratingPanel),
 
       h("div", { class: "panel", id: "purchase-panel" },
         h("h3", { text: "Purchase" }),
@@ -1060,6 +1165,7 @@
     main.replaceChildren(
       h("div", { class: "tiles", id: "stat-tiles" },
         tile("Games tracked", String(s.total_games), `${s.counts.completed} completed`),
+        tile("Total completions", String(s.total_completions ?? s.counts.completed), `Across ${s.games_completed ?? s.counts.completed} game${(s.games_completed ?? s.counts.completed) === 1 ? "" : "s"}, replays included`),
         tile("Spent on owned games", money(m.spent_owned), `${m.owned_games_with_price} of ${m.owned_games} owned games have a price`),
         tile("Average price paid", money(m.average_paid), "Now Playing, Backlog and Completed"),
         tile("Savings vs base price", money(m.savings_vs_base), m.savings_games_compared ? `Across ${m.savings_games_compared} games with both prices` : "Needs a price paid and a base price"),
@@ -1137,7 +1243,7 @@
         h("div", { class: "stat-grid" },
           h("div", { class: "stat-box" }, h("h3", { text: "Finished" }),
             y.finished.length ? h("ul", { class: "plain-list", id: "year-finished" }, y.finished.map((x) => h("li", {},
-              h("span", { text: x.title }), h("span", { class: "muted", text: niceDate(x.date) + (x.my_rating !== null && x.my_rating !== undefined ? ` · my rating ${one(x.my_rating)}` : "") }))))
+              h("span", { text: x.title + (x.playthrough > 1 ? ` (playthrough #${x.playthrough})` : "") }), h("span", { class: "muted", text: niceDate(x.date) + (x.my_rating !== null && x.my_rating !== undefined ? ` · my rating ${one(x.my_rating)}` : "") }))))
               : h("p", { class: "hint", text: "No games finished this year." })),
           h("div", { class: "stat-box" }, h("h3", { text: "Most played" }), bars(y.top_games.map((x) => ({ name: x.title, value: x.minutes })), dur))));
     };
@@ -1273,7 +1379,7 @@
       fill(list,
         h("ul", { class: "plain-list trash-list" }, d.items.map((t) => h("li", { "data-trash": t.id },
           h("div", { class: "grow" }, h("b", { text: t.title }),
-            h("div", { class: "muted", text: [LIST_LABEL[t.list] || t.list, `deleted ${when(t.deleted_at)}`, t.played_minutes ? `${dur(t.played_minutes)} played` : null].filter(Boolean).join(" · ") })),
+            h("div", { class: "muted", text: [LIST_LABEL[t.list] || t.list, `deleted ${when(t.deleted_at)}`, t.played_minutes ? `${dur(t.played_minutes)} played` : null, t.playthroughs > 1 ? `${t.playthroughs} playthroughs` : null].filter(Boolean).join(" · ") })),
           h("div", { class: "btn-row" },
             h("button", { class: "btn", type: "button", "data-restore": t.id, onclick: (ev) => busy(ev.currentTarget, async () => { if (await restoreTrash(t)) await draw(); }) }, "Restore"),
             h("button", { class: "btn btn-danger", type: "button", "data-forever": t.id, onclick: (ev) => busy(ev.currentTarget, async () => {

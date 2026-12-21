@@ -249,4 +249,20 @@ def seed(conn, covers_dir):
     for title, offset, minutes, note in sessions:
         conn.execute("INSERT INTO sessions (game_id, date, minutes, note, created_at) VALUES (?,?,?,?,?)",
                      (ids[title], day(offset), minutes, note, now))
+
+    # Neon Drift has been played twice: a first run in the spring and a replay for the extras.
+    # The other games get their #1 from the normal start-up backfill.
+    neon = ids["Neon Drift Protocol"]
+    runs = [
+        (1, None, day(-130), day(-90), "main", 8.0, "Great ride, came back for the extras later."),
+        (2, "Extras run", day(-48), day(-20), "extras", 8.5,
+         "Short, sharp and stylish. The last act drags a little, but the soundtrack carries it."),
+    ]
+    for number, label, start, finish, completion, rating, review in runs:
+        cur = conn.execute(
+            "INSERT INTO playthroughs (game_id, number, label, started_on, finished_on, status, completion, rating, "
+            "review, created_at, updated_at) VALUES (?,?,?,?,?,'completed',?,?,?,?,?)",
+            (neon, number, label, start, finish, completion, rating, review, now, now))
+        conn.execute("UPDATE sessions SET playthrough_id=? WHERE game_id=? AND date >= ? AND date <= ?",
+                     (cur.lastrowid, neon, start, finish))
     conn.commit()

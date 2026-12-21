@@ -395,3 +395,16 @@ button.badge { cursor: pointer; font-family: inherit; min-height: 28px; }
 @media (max-width: 700px) {
   .progress-row > .btn { flex: 1 1 100%; }
 }
+
+/* Playthroughs (1.8.0) */
+.chip.run { color: #f3d68a; border-color: #6b5a2a; background: #2a2414; font-weight: 700; }
+.session-list .chip.run { flex: none; padding: 0 8px; font-size: 12px; }
+#playthroughs { display: flex; flex-direction: column; gap: 10px; margin-bottom: 10px; }
+details.run { background: #10141d; border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px; }
+details.run > summary { cursor: pointer; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; list-style: none; }
+details.run > summary::-webkit-details-marker { display: none; }
+details.run > summary::before { content: "▸"; color: var(--muted); }
+details.run[open] > summary::before { content: "▾"; }
+details.run[open] > summary { margin-bottom: 12px; }
+details.run .btn-row { margin-top: 12px; }
+.progress-row > .btn-row { flex: none; }

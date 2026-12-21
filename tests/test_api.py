@@ -709,7 +709,8 @@ def test_backup_zip_and_exports(client, tmp_path):
     r = client.get("/api/export.json")
     data = r.get_json()
     assert "attachment" in r.headers["Content-Disposition"]
-    assert data["games"][0]["sessions"] == [{"date": "2026-03-01", "minutes": 120, "note": None}]
+    # playthrough_id was added in 1.8.0 (None: this session was logged with no run in progress)
+    assert data["games"][0]["sessions"] == [{"date": "2026-03-01", "minutes": 120, "note": None, "playthrough_id": None}]
     assert data["games"][0]["played_hours"] == 2
 
     import csv

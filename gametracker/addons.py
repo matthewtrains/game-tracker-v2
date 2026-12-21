@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta
 from flask import Blueprint, current_app, jsonify, request, send_file
 
 from . import db as dbm
+from . import playthroughs as pts
 
 TRASH_DAYS = 30
 OWNED = ("playing", "backlog", "completed")
@@ -58,13 +59,14 @@ def _safe_cover(name):
 
 
 def snapshot_game(conn, game_id, covers_dir):
-    """Copy a game (and its play sessions) into the trash. Returns the trash id, or None if there is no such game."""
+    """Copy a game (with its play sessions and playthroughs) into the trash. Returns the trash id, or None if there is no such game."""
     row = conn.execute("SELECT * FROM games WHERE id=?", (game_id,)).fetchone()
     if not row:
         return None
     game = {k: row[k] for k in row.keys()}
     sessions = [{k: r[k] for k in r.keys()} for r in
                 conn.execute("SELECT * FROM sessions WHERE game_id=? ORDER BY id", (game_id,))]
+    runs = pts.snapshot(conn, game_id)
     cover = _safe_cover(game.get("cover"))
     if cover and os.path.exists(os.path.join(covers_dir, cover)):
         os.makedirs(_trash_covers(covers_dir), exist_ok=True)
@@ -73,7 +75,7 @@ def snapshot_game(conn, game_id, covers_dir):
         except OSError:
             pass
     cur = conn.execute("INSERT INTO trash (game_id, title, payload, deleted_at) VALUES (?,?,?,?)",
-                       (game_id, game.get("title"), json.dumps({"game": game, "sessions": sessions}),
+                       (game_id, game.get("title"), json.dumps({"game": game, "sessions": sessions, "playthroughs": runs}),
                         datetime.now().isoformat(timespec="seconds")))
     conn.commit()
     return cur.lastrowid
@@ -89,7 +91,8 @@ def list_trash(conn):
         g = data.get("game", {})
         out.append({"id": r["id"], "game_id": r["game_id"], "title": r["title"], "deleted_at": r["deleted_at"],
                     "list": g.get("list"), "cover": g.get("cover"),
-                    "played_minutes": sum(s.get("minutes") or 0 for s in data.get("sessions", []))})
+                    "played_minutes": sum(s.get("minutes") or 0 for s in data.get("sessions", [])),
+                    "playthroughs": len(data.get("playthroughs") or [])})
     return out
 
 
@@ -111,9 +114,13 @@ def restore_game(conn, trash_id, covers_dir):
     cols = ", ".join(f'"{k}"' for k in game)
     cur = conn.execute(f"INSERT INTO games ({cols}) VALUES ({', '.join('?' * len(game))})", list(game.values()))
     new_id = cur.lastrowid
+    runs = pts.restore(conn, new_id, data.get("playthroughs") or [])      # old playthrough id -> new id
     for s in sessions:
-        conn.execute("INSERT INTO sessions (game_id, date, minutes, note, created_at) VALUES (?,?,?,?,?)",
-                     (new_id, s.get("date"), s.get("minutes") or 0, s.get("note"), s.get("created_at")))
+        conn.execute("INSERT INTO sessions (game_id, date, minutes, note, created_at, playthrough_id) VALUES (?,?,?,?,?,?)",
+                     (new_id, s.get("date"), s.get("minutes") or 0, s.get("note"), s.get("created_at"),
+                      runs.get(s.get("playthrough_id"))))
+    if not data.get("playthroughs"):
+        pts.backfill(conn, new_id)      # trashed before playthroughs existed: build #1 the way the upgrade does
     conn.execute("DELETE FROM trash WHERE id=?", (trash_id,))
     conn.commit()
     cover = _safe_cover(game.get("cover"))

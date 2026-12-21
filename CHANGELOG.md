@@ -2,6 +2,14 @@
 
 Newest first. The app reads this file to show "What's new" in the footer.
 
+## 1.8.0 - 2026-12-21
+- Playthroughs: a game can now be played more than once. Each run has its own start and finish dates, status (in progress, completed or abandoned), how far you took it, rating and review, all in a new Playthroughs section of the details window.
+- Replay starts playthrough #2 (and so on) and moves the game to Now Playing. Mark completed, or the new Abandon button, closes the run in progress and moves the game to Completed. Reopen and Undo put the last run back in progress instead of starting a new one. New play sessions go to the run in progress.
+- Upgrading is automatic: every game that already had a rating, review, completion, play sessions or was in Completed gets playthrough #1 built from them, and its sessions are attached to it. Existing data is not changed or removed, and a copy of the old database is kept as before.
+- The game's own rating, review, completion and completion date follow its newest playthrough, so the CSV and JSON exports and the Home Assistant feed work as before. The JSON export adds each game's playthroughs and each session's playthrough_id.
+- Deleted games keep their playthroughs in the trash and get them back on restore.
+- Stats: a Total completions tile counts every finished run, replays included, next to the number of different games completed. Year in review counts each finish in the year it happened. Progress bars and "hours left" measure only the run in progress, so a replay starts from zero; total playtime and cost per hour still use every run.
+
 ## 1.7.0 - 2026-12-21
 - Mark completed: a button next to the progress bar in a game's details window moves it to Completed (and back to Now Playing with Reopen). It works with any amount of logged time, and an Undo shows for 10 seconds.
 - Completed games now show a full green progress bar with a check mark ("Completed in 9h (typical 14h)"), with a one-time shimmer when it fills. Games that are in Completed, or whose completion is main story, main + extras or 100%, get it in the details window and on cards. Abandoned games keep their real percentage in a muted colour ("Abandoned at 4h").

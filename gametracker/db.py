@@ -70,6 +70,23 @@ SCHEMA = {
         ("minutes", "INTEGER NOT NULL DEFAULT 0"),
         ("note", "TEXT"),
         ("created_at", "TEXT"),
+        ("playthrough_id", "INTEGER"),  # the run this session belongs to; NULL = not part of any run
+    ],
+    # One row per run through a game (#1, a replay #2, ...). Foreign keys are not enforced in this
+    # database, so deleting a game removes its playthroughs explicitly (see games_delete).
+    "playthroughs": [
+        ("id", "INTEGER PRIMARY KEY AUTOINCREMENT"),
+        ("game_id", "INTEGER NOT NULL DEFAULT 0"),
+        ("number", "INTEGER NOT NULL DEFAULT 1"),
+        ("label", "TEXT"),
+        ("started_on", "TEXT"),
+        ("finished_on", "TEXT"),
+        ("status", "TEXT NOT NULL DEFAULT 'playing'"),     # playing | completed | abandoned
+        ("completion", "TEXT"),                            # main | extras | complete
+        ("rating", "REAL"),
+        ("review", "TEXT"),
+        ("created_at", "TEXT"),
+        ("updated_at", "TEXT"),
     ],
     "trash": [                          # deleted games, kept for 30 days so a delete can be undone
         ("id", "INTEGER PRIMARY KEY AUTOINCREMENT"),
@@ -91,6 +108,8 @@ SCHEMA = {
 INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_games_list ON games(list)",
     "CREATE INDEX IF NOT EXISTS idx_sessions_game ON sessions(game_id)",
+    "CREATE INDEX IF NOT EXISTS idx_sessions_playthrough ON sessions(playthrough_id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_playthroughs_game_number ON playthroughs(game_id, number)",
 ]
 
 

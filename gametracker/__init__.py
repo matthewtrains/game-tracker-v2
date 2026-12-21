@@ -11,6 +11,7 @@ from flask import Flask, g, jsonify, request, send_from_directory
 
 from . import db as dbm
 from . import addons, demo, extras, health, sources, version
+from . import playthroughs as pts
 
 LISTS = ["playing", "backlog", "preorder", "wishlist", "completed"]
 OWNED = ("playing", "backlog", "completed")
@@ -86,6 +87,15 @@ def create_app(config=None):
             demo.seed(conn, covers_dir)
         finally:
             conn.close()
+    # One-time: older games get playthrough #1 from their rating, review, completion and sessions.
+    # Runs after the legacy import and the demo seed so their games are included.
+    conn = dbm.connect(db_path)
+    try:
+        made = pts.run_migration(conn)
+        if made:
+            app.logger.warning("Created playthrough #1 for %d existing games.", made)
+    finally:
+        conn.close()
     addons.register(app)        # trash / undo delete, automatic backups, purchase details
     # Lookup results are recorded for the source health panel. Demo mode never records (and never looks anything up).
     health.configure(None if cfg["DEMO_MODE"] else db_path)
@@ -300,11 +310,31 @@ def create_app(config=None):
         d["priority"] = bool(row["priority"])
         d["cover_url"] = f"/covers/{row['cover']}" if row["cover"] else "/static/placeholder.svg"
         d["played_minutes"] = row["played_minutes"] if "played_minutes" in row.keys() else 0
+        keys = row.keys()
+        if "playthrough_count" in keys:
+            # current_minutes: time not part of a finished run (what progress and "hours left" use).
+            # latest_minutes: time in the newest run ("Completed in 9h"); all time when there are no runs.
+            d["latest_minutes"] = row["latest_minutes"] if row["latest_playthrough_id"] else d["played_minutes"]
+            d["active_playthrough"] = ({"id": row["active_playthrough_id"], "number": row["active_playthrough_number"]}
+                                       if row["active_playthrough_id"] else None)
         d["time_to_beat"] = time_to_beat(row)
         return d
 
-    GAME_SQL = ("SELECT games.*, COALESCE((SELECT SUM(minutes) FROM sessions WHERE game_id = games.id), 0) "
-                "AS played_minutes FROM games")
+    GAME_SQL = (
+        "SELECT games.*, COALESCE((SELECT SUM(minutes) FROM sessions WHERE game_id = games.id), 0) AS played_minutes, "
+        "(SELECT COUNT(*) FROM playthroughs p WHERE p.game_id = games.id) AS playthrough_count, "
+        "(SELECT COUNT(*) FROM playthroughs p WHERE p.game_id = games.id AND p.status = 'completed') AS completion_count, "
+        "(SELECT p.id FROM playthroughs p WHERE p.game_id = games.id AND p.status = 'playing' "
+        " ORDER BY p.number DESC LIMIT 1) AS active_playthrough_id, "
+        "(SELECT p.number FROM playthroughs p WHERE p.game_id = games.id AND p.status = 'playing' "
+        " ORDER BY p.number DESC LIMIT 1) AS active_playthrough_number, "
+        "(SELECT p.id FROM playthroughs p WHERE p.game_id = games.id ORDER BY p.number DESC LIMIT 1) "
+        " AS latest_playthrough_id, "
+        "COALESCE((SELECT SUM(s.minutes) FROM sessions s WHERE s.playthrough_id = (SELECT p.id FROM playthroughs p "
+        " WHERE p.game_id = games.id ORDER BY p.number DESC LIMIT 1)), 0) AS latest_minutes, "
+        "COALESCE((SELECT SUM(s.minutes) FROM sessions s LEFT JOIN playthroughs p ON p.id = s.playthrough_id "
+        " WHERE s.game_id = games.id AND (p.id IS NULL OR p.status = 'playing')), 0) AS current_minutes "
+        "FROM games")
 
     def load_game(game_id):
         row = get_db().execute(GAME_SQL + " WHERE id=?", (game_id,)).fetchone()
@@ -321,7 +351,47 @@ def create_app(config=None):
         get_db().commit()
 
     def session_json(row):
-        return {k: row[k] for k in ("id", "game_id", "date", "minutes", "note")}
+        return {k: row[k] for k in ("id", "game_id", "date", "minutes", "note", "playthrough_id")}
+
+    def playthrough_fields(data):
+        """Validate the user-editable playthrough fields present in `data`."""
+        out = {}
+        if "label" in data:
+            out["label"] = str(data["label"] or "").strip()[:100] or None
+        if "review" in data:
+            out["review"] = str(data["review"] or "").strip()[:20000] or None
+        for f, label in (("started_on", "Start date"), ("finished_on", "Finish date")):
+            if f in data:
+                out[f] = clean_date(data[f], label)
+        if "status" in data:
+            if data["status"] not in pts.STATUSES:
+                raise ApiError(f"Status must be one of: {', '.join(pts.STATUSES)}.")
+            out["status"] = data["status"]
+        if "completion" in data:
+            v = data["completion"] or None
+            if v is not None and v not in pts.COMPLETIONS:
+                raise ApiError(f"Completion must be one of: {', '.join(pts.COMPLETIONS)}.")
+            out["completion"] = v
+        if "rating" in data:
+            v = data["rating"]
+            if v is None or v == "":
+                out["rating"] = None
+            else:
+                try:
+                    v = round(float(v), 1)
+                except (TypeError, ValueError):
+                    raise ApiError("Rating must be a number.")
+                if not 0 <= v <= 10:
+                    raise ApiError("Rating must be between 0 and 10.")
+                out["rating"] = v
+        if out.get("status") == "playing":
+            out.setdefault("finished_on", None)
+        if out.get("status") == "abandoned":
+            out["completion"] = None
+        return out
+
+    def game_with_playthroughs(game_id):
+        return {"game": game_json(load_game(game_id)), "playthroughs": pts.list_for_game(get_db(), game_id)}
 
     def store_hltb(conn, game_id, result):
         stamp = now()
@@ -526,6 +596,8 @@ def create_app(config=None):
             get_db().execute("INSERT INTO sessions (game_id, date, minutes, note, created_at) VALUES (?,?,?,?,?)",
                              (game_id, None, minutes, str(data.get("played_note") or "Imported total")[:500], stamp))
             get_db().commit()
+        if pts.backfill(get_db(), game_id):      # added as completed, rated, or with imported time: that is run #1
+            get_db().commit()
         if app.config["HLTB_AUTO"] and not data.get("skip_lookup"):
             hltb_in_background(cur.lastrowid, fields["title"])
         out = {"game": game_json(load_game(cur.lastrowid))}
@@ -538,7 +610,23 @@ def create_app(config=None):
         row = load_game(game_id)
         sess = get_db().execute("SELECT * FROM sessions WHERE game_id=? ORDER BY date DESC, id DESC",
                                 (game_id,)).fetchall()
-        return jsonify({"game": game_json(row), "sessions": [session_json(s) for s in sess]})
+        return jsonify({"game": game_json(row), "sessions": [session_json(s) for s in sess],
+                        "playthroughs": pts.list_for_game(get_db(), game_id)})
+
+    def change_list(game_id, row, target):
+        """Moving to Completed closes the active playthrough; leaving Completed for Now Playing reopens the newest
+        one (Reopen / undo); moving a game with finished runs to Now Playing from elsewhere starts a new one."""
+        conn = get_db()
+        if target == row["list"]:
+            return
+        if target == "completed":
+            pts.finish(conn, game_id, completion=row["completion"] if row["completion"] in pts.COMPLETIONS else None)
+        elif target == "playing":
+            if row["list"] == "completed":
+                pts.reopen(conn, game_id)
+            elif pts.latest(conn, game_id) is not None and pts.active(conn, game_id) is None:
+                pts.create(conn, game_id, started_on=date.today().isoformat(), attach_loose=True)
+        pts.sync_game(conn, game_id)
 
     @app.patch("/api/games/<int:game_id>")
     def games_patch(game_id):
@@ -547,6 +635,12 @@ def create_app(config=None):
         if fields.get("list") == "completed" and row["list"] != "completed":
             fields["completed_at"] = date.today().isoformat()
         update_game(game_id, fields)
+        conn = get_db()
+        pts.apply_game_fields(conn, game_id, fields)
+        if "list" in fields:
+            change_list(game_id, row, fields["list"])
+        pts.sync_game(conn, game_id)
+        conn.commit()
         return jsonify({"game": game_json(load_game(game_id))})
 
     @app.post("/api/games/<int:game_id>/move")
@@ -559,13 +653,97 @@ def create_app(config=None):
         if target == "completed" and row["list"] != "completed":
             fields["completed_at"] = date.today().isoformat()
         update_game(game_id, fields)
+        change_list(game_id, row, target)
+        get_db().commit()
         return jsonify({"game": game_json(load_game(game_id))})
+
+    # ------------------------------------------------------ playthroughs --
+    @app.get("/api/games/<int:game_id>/playthroughs")
+    def playthroughs_list(game_id):
+        load_game(game_id)
+        return jsonify({"playthroughs": pts.list_for_game(get_db(), game_id)})
+
+    @app.post("/api/games/<int:game_id>/replay")
+    def games_replay(game_id):
+        """Start playthrough #n+1 and move the game to Now Playing."""
+        load_game(game_id)
+        data = request.get_json(silent=True) or {}
+        conn = get_db()
+        try:
+            pts.replay(conn, game_id, label=(str(data.get("label") or "").strip()[:100] or None))
+        except ValueError as e:
+            conn.rollback()
+            raise ApiError(str(e), 409)
+        conn.execute("UPDATE games SET list='playing', updated_at=? WHERE id=?", (now(), game_id))
+        pts.sync_game(conn, game_id)
+        conn.commit()
+        return jsonify(game_with_playthroughs(game_id))
+
+    @app.post("/api/games/<int:game_id>/finish")
+    def games_finish(game_id):
+        """Close the active playthrough (completed or abandoned) and move the game to Completed."""
+        load_game(game_id)
+        data = request.get_json(silent=True) or {}
+        status = data.get("status") or "completed"
+        if status not in pts.FINISHED:
+            raise ApiError("Status must be completed or abandoned.")
+        completion = data.get("completion") or None
+        if completion is not None and completion not in pts.COMPLETIONS:
+            raise ApiError(f"Completion must be one of: {', '.join(pts.COMPLETIONS)}.")
+        day = clean_date(data.get("finished_on"), "Finish date") or date.today().isoformat()
+        conn = get_db()
+        pts.finish(conn, game_id, status=status, completion=completion, finished_on=day)
+        conn.execute("UPDATE games SET list='completed', completed_at=?, updated_at=? WHERE id=?", (day, now(), game_id))
+        pts.sync_game(conn, game_id)
+        conn.commit()
+        return jsonify(game_with_playthroughs(game_id))
+
+    @app.post("/api/games/<int:game_id>/reopen")
+    def games_reopen(game_id):
+        """Undo a finish: the newest playthrough is in progress again and the game moves to `list` (Now Playing)."""
+        load_game(game_id)
+        target = (request.get_json(silent=True) or {}).get("list") or "playing"
+        if target not in LISTS or target == "completed":
+            raise ApiError("Reopen moves the game to a list other than Completed.")
+        conn = get_db()
+        pts.reopen(conn, game_id)
+        conn.execute("UPDATE games SET list=?, updated_at=? WHERE id=?", (target, now(), game_id))
+        pts.sync_game(conn, game_id)      # completed_at is kept, as Reopen always did
+        conn.commit()
+        return jsonify(game_with_playthroughs(game_id))
+
+    @app.patch("/api/playthroughs/<int:playthrough_id>")
+    def playthroughs_patch(playthrough_id):
+        conn = get_db()
+        run = pts.get(conn, playthrough_id)
+        if not run:
+            raise ApiError("Playthrough not found.", 404)
+        fields = playthrough_fields(body())
+        if fields.get("status") in pts.FINISHED and not (fields.get("finished_on") or run["finished_on"]):
+            fields["finished_on"] = date.today().isoformat()
+        pts.update(conn, playthrough_id, fields)
+        pts.sync_game(conn, run["game_id"])
+        conn.execute("UPDATE games SET updated_at=? WHERE id=?", (now(), run["game_id"]))
+        conn.commit()
+        return jsonify(game_with_playthroughs(run["game_id"]))
+
+    @app.delete("/api/playthroughs/<int:playthrough_id>")
+    def playthroughs_delete(playthrough_id):
+        conn = get_db()
+        run = pts.get(conn, playthrough_id)
+        if not run:
+            raise ApiError("Playthrough not found.", 404)
+        pts.delete(conn, playthrough_id)
+        pts.sync_game(conn, run["game_id"])
+        conn.commit()
+        return jsonify(game_with_playthroughs(run["game_id"]))
 
     @app.delete("/api/games/<int:game_id>")
     def games_delete(game_id):
         row = load_game(game_id)
         conn = get_db()
         conn.execute("DELETE FROM sessions WHERE game_id=?", (game_id,))
+        conn.execute("DELETE FROM playthroughs WHERE game_id=?", (game_id,))
         conn.execute("DELETE FROM games WHERE id=?", (game_id,))
         conn.commit()
         ctx["drop_cover_file"](row["cover"])
@@ -652,8 +830,10 @@ def create_app(config=None):
             raise ApiError("A single session can't be longer than 24 hours.")
         day = clean_date(data.get("date"), "Date") or date.today().isoformat()
         note = (str(data.get("note") or "").strip() or None)
-        cur = get_db().execute("INSERT INTO sessions (game_id, date, minutes, note, created_at) VALUES (?,?,?,?,?)",
-                               (game_id, day, minutes, note[:500] if note else None, now()))
+        run = pts.active(get_db(), game_id)       # new sessions belong to the run in progress, if any
+        cur = get_db().execute("INSERT INTO sessions (game_id, date, minutes, note, created_at, playthrough_id) "
+                               "VALUES (?,?,?,?,?,?)", (game_id, day, minutes, note[:500] if note else None, now(),
+                                                        run["id"] if run else None))
         get_db().commit()
         row = get_db().execute("SELECT * FROM sessions WHERE id=?", (cur.lastrowid,)).fetchone()
         return jsonify({"session": session_json(row)}), 201
@@ -757,7 +937,7 @@ def create_app(config=None):
                 if not main:
                     unknown += 1
                     continue
-                hours += max(main - r["played_minutes"] / 60.0, 0)
+                hours += max(main - r["current_minutes"] / 60.0, 0)     # finished runs don't count toward a replay
             return {"hours": round(hours, 1), "games": len(rows), "games_without_estimate": unknown}
 
         def top(field, own_field=None):
@@ -778,9 +958,18 @@ def create_app(config=None):
                 "cost_per_hour": round(r["price_paid"] / hours, 2) if r["price_paid"] is not None and hours > 0 else None,
             })
 
+        total_completions = conn.execute(
+            "SELECT COUNT(*) FROM playthroughs p JOIN games g ON g.id = p.game_id WHERE p.status = 'completed'").fetchone()[0]
+        # Completed games from before playthroughs that never got one still count once.
+        legacy_done = sum(1 for r in games if r["list"] == "completed" and not r["playthrough_count"]
+                          and r["completion"] != "abandoned")
+        total_completions += legacy_done
+        games_completed = sum(1 for r in games if r["completion_count"]) + legacy_done
         return jsonify({
             "counts": counts,
             "total_games": len(games),
+            "games_completed": games_completed,         # distinct games finished at least once, whatever list they are in now
+            "total_completions": total_completions,     # every finished playthrough, replays included
             "money": {
                 "spent_owned": spent,
                 "owned_games_with_price": len(priced),

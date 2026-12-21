@@ -21,6 +21,7 @@ Wanted behaviour
 Technical notes
 - Reuse POST /api/games/<id>/move with list=completed (it already sets completed_at) and the existing completion field.
 - New optional column finished_minutes INTEGER on games (additive migration in db.py SCHEMA); expose it in game JSON, exports and demo data.
+- Since 1.8.0 a game can have several playthroughs, and Mark completed closes the run in progress. "Finished in" now belongs on the playthrough (a finished_minutes column on playthroughs, defaulting to the minutes logged against that run) rather than on games; the game-level value can mirror the newest run like my_rating does.
 - Tests: marking completed from each list, with zero logged minutes, with finished_minutes set and unset; completion date defaults and validation.
 
 ## 2. HTTPS when opening the app by IP address

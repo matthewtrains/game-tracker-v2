@@ -195,12 +195,18 @@ def register(app, ctx):
     @app.get("/api/export.json")
     def export_json():
         conn = get_db()
-        sessions = {}
+        sessions, runs = {}, {}
         for s in conn.execute("SELECT * FROM sessions ORDER BY date, id"):
-            sessions.setdefault(s["game_id"], []).append({"date": s["date"], "minutes": s["minutes"], "note": s["note"]})
+            sessions.setdefault(s["game_id"], []).append({"date": s["date"], "minutes": s["minutes"], "note": s["note"],
+                                                          "playthrough_id": s["playthrough_id"]})
+        for p in conn.execute("SELECT * FROM playthroughs ORDER BY game_id, number"):
+            runs.setdefault(p["game_id"], []).append({k: p[k] for k in ("id", "number", "label", "started_on",
+                                                                        "finished_on", "status", "completion",
+                                                                        "rating", "review")})
         games = export_rows()
         for g in games:
             g["sessions"] = sessions.get(g["id"], [])
+            g["playthroughs"] = runs.get(g["id"], [])
         payload = {"exported_at": datetime.now().isoformat(timespec="seconds"), "app": "game-tracker",
                    "version": (version.local_changelog() or [{}])[0].get("version"), "games": games,
                    "events": [{k: e[k] for k in ("id", "name", "date", "notes")} for e in conn.execute("SELECT * FROM events")]}
@@ -382,7 +388,7 @@ def register(app, ctx):
         for r in rows:
             main = time_to_beat(r)["main"]
             if r["list"] == "backlog" and main:
-                left += max(main - r["played_minutes"] / 60.0, 0)
+                left += max(main - r["current_minutes"] / 60.0, 0)
         counts = {name: sum(1 for r in rows if r["list"] == name) for name in ("playing", "backlog", "preorder",
                                                                              "wishlist", "completed")}
         week, month = minutes_since(7), minutes_since(30)
@@ -428,13 +434,26 @@ def register(app, ctx):
                 if r["list"] in ("playing", "backlog", "completed") and r["price_paid"] is not None:
                     b["spent"] += r["price_paid"]
             y = year_of(r["completed_at"])
-            if y and r["list"] == "completed":
+            if y and r["list"] == "completed" and not r["playthrough_count"]:     # from before playthroughs
                 b = bucket(y)
                 if r["completion"] == "abandoned":
                     b["abandoned"] += 1
                 else:
                     b["completed"] += 1
                     b["finished"].append({"title": r["title"], "my_rating": r["my_rating"], "date": r["completed_at"][:10]})
+        # Every finished playthrough counts in the year it ended, so a replay adds a second finish.
+        for p in conn.execute("SELECT p.status, p.finished_on, p.rating, p.number, g.title FROM playthroughs p "
+                              "JOIN games g ON g.id = p.game_id WHERE p.status IN ('completed', 'abandoned')"):
+            y = year_of(p["finished_on"])
+            if not y:
+                continue
+            b = bucket(y)
+            if p["status"] == "abandoned":
+                b["abandoned"] += 1
+            else:
+                b["completed"] += 1
+                b["finished"].append({"title": p["title"], "my_rating": p["rating"], "date": p["finished_on"][:10],
+                                      "playthrough": p["number"]})
         per_game = {}
         for s in conn.execute("SELECT s.game_id, s.minutes, substr(s.date,1,4) AS y, g.title FROM sessions s "
                               "LEFT JOIN games g ON g.id = s.game_id WHERE s.date IS NOT NULL"):
