@@ -2,6 +2,10 @@
 
 Newest first. The app reads this file to show "What's new" in the footer.
 
+## 1.7.0 - 2026-12-21
+- Mark completed: a button next to the progress bar in a game's details window moves it to Completed (and back to Now Playing with Reopen). It works with any amount of logged time, and an Undo shows for 10 seconds.
+- Completed games now show a full green progress bar with a check mark ("Completed in 9h (typical 14h)"), with a one-time shimmer when it fills. Games that are in Completed, or whose completion is main story, main + extras or 100%, get it in the details window and on cards. Abandoned games keep their real percentage in a muted colour ("Abandoned at 4h").
+
 ## 1.6.0 - 2026-12-20
 - Undo delete: after deleting a game, "Undo" shows for 10 seconds. Deleted games stay in Tools > Trash for 30 days with their cover and play sessions; restore them, delete them forever, or empty the trash.
 - Automatic daily backups to the backups folder in your data folder, keeping the newest 7. Tools > Backups lists and downloads them, makes one now, and shows the last success or error. Settings: AUTO_BACKUP, BACKUP_KEEP, BACKUP_COVERS.

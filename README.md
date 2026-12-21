@@ -12,6 +12,7 @@ A small self-hosted web app for keeping track of the games you are playing, plan
 - Pre-orders show release date, price, edition and platform, sorted by soonest release.
 - Priority star, text filter, notes, delete. Deleting shows "Deleted <title>. Undo" for 10 seconds, and deleted games stay in Tools > Trash for 30 days with their cover and play sessions.
 - Details window with large cover art, the full description and every stored field.
+- Mark completed / Reopen button in the details window. Completed games always show a full green progress bar, however many hours were logged ("Completed in 9h (typical 14h)"); abandoned games keep their real percentage in a muted colour.
 - Metacritic user score on every game card, looked up by title from [Metacritic](https://www.metacritic.com/) and cached, with a Refresh button. The critic score is shown in the details window.
 - Time to beat (Main, Main + Extras, Completionist) from [HowLongToBeat](https://howlongtobeat.com/), cached, with a Refresh button. Falls back to RAWG's average playtime.
 - Playtime log: sessions with date, duration and note, a running total, and a progress bar against the main-story time.

@@ -170,20 +170,36 @@
   const when = (s) => (s ? `${niceDate(s)}${s.length > 10 ? " " + s.slice(11, 16) : ""}` : "");
   const scoreClass = (n) => (n >= 75 ? "hi" : n >= 50 ? "mid" : "lo");
 
-  function progressBar(g) {
+  /**
+   * The progress bar under "My playtime" and on cards.
+   * A completed game (in the Completed list, or its completion type is main, extras or 100%) is always full and green,
+   * whatever was logged. An abandoned game keeps its real percentage in a muted colour.
+   * `animate` plays the one-time shimmer; cards leave it off so a re-render never replays it.
+   */
+  function progressBar(g, animate) {
     const t = g.time_to_beat || {};
     // Aim at the time that matches how far I took the game, when HowLongToBeat has it.
     const goal = g.completion === "extras" && t.extra ? ["main + extras", t.extra] : g.completion === "complete" && t.complete ? ["100%", t.complete] : ["main story", t.main];
     const main = goal[1];
-    if (!main && !g.played_minutes) return null;
+    const abandoned = g.completion === "abandoned";
+    const completed = !abandoned && (g.list === "completed" || g.completion === "main" || g.completion === "extras" || g.completion === "complete");
+    if (!completed && !main && !g.played_minutes) return null;
     const played = g.played_minutes / 60;
-    const pct = main ? Math.min(100, (played / main) * 100) : 0;
-    const label = main
-      ? `${dur(g.played_minutes)} of ${hours(main)} ${goal[0]}`
-      : `${dur(g.played_minutes)} played`;
-    return h("div", {},
-      h("div", { class: "progress-label" }, h("span", { text: label }), main ? h("span", { text: `${Math.round(pct)}%` }) : null),
-      main ? h("div", { class: "progress" + (pct >= 100 ? " done" : ""), role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(pct)) },
+    const pct = completed ? 100 : main ? Math.min(100, (played / main) * 100) : 0;
+    let label;
+    if (completed) {
+      label = [h("span", { class: "tick", "aria-hidden": "true", text: "✓" }),
+        (g.played_minutes ? `Completed in ${dur(g.played_minutes)}` : "Completed") + (main ? ` (typical ${hours(main)})` : "")];
+    } else if (abandoned) {
+      label = `Abandoned at ${dur(g.played_minutes)}`;
+    } else {
+      label = main ? `${dur(g.played_minutes)} of ${hours(main)} ${goal[0]}` : `${dur(g.played_minutes)} played`;
+    }
+    const cls = "progress" + (completed ? " complete" + (animate ? " fresh" : "") : abandoned ? " abandoned" : pct >= 100 ? " done" : "");
+    const showBar = completed || main;
+    return h("div", { class: "progress-block" },
+      h("div", { class: "progress-label" }, h("span", {}, label), showBar ? h("span", { text: `${Math.round(pct)}%` }) : null),
+      showBar ? h("div", { class: cls, role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(pct)) },
         h("span", { style: `width:${pct}%` })) : null);
   }
 
@@ -514,7 +530,7 @@
         meta.length ? h("div", { class: "meta" }, meta) : null,
         chips.length ? h("div", { class: "chips" }, chips) : null,
         ttbRow(g),
-        g.list === "wishlist" || g.list === "preorder" ? null : progressBar(g),
+        g.list === "wishlist" || g.list === "preorder" ? null : progressBar(g, false),
         g.notes ? h("div", { class: "note-snip", text: g.notes }) : null,
         h("div", { class: "card-actions" },
           moves,
@@ -805,14 +821,31 @@
 
     // --- my playtime ---
     const playBox = h("div", {});
+    let wasComplete = false;
+    /** Move this game with the normal move endpoint, keep the open window in step, and offer Undo for 10 seconds. */
+    async function moveFromDetail(target, offerUndo) {
+      const before = g.list;
+      const r = await api(`/api/games/${g.id}/move`, { method: "POST", body: { list: target } });
+      g.list = r.game.list; g.completed_at = r.game.completed_at;
+      f.list.value = g.list;                 // the Save button sends this field, so keep it in step; other unsaved edits stay
+      drawPlay();
+      if (offerUndo) toast(`${target === "completed" ? "Marked" : "Moved"} ${g.title} ${target === "completed" ? "completed" : "to " + LIST_LABEL[target]}.`, false,
+        { label: "Undo", ms: 10000, run: () => moveFromDetail(before, false).then(() => loadAll()).catch(fail) });
+      await loadAll();
+    }
     const sessionList = h("ul", { class: "session-list", id: "session-list" });
     function drawPlay() {
       const total = sessions.reduce((n, s) => n + s.minutes, 0);
-      const bar = progressBar({ played_minutes: total, time_to_beat: g.time_to_beat, completion: g.completion });
+      const bar = progressBar({ played_minutes: total, time_to_beat: g.time_to_beat, completion: g.completion, list: g.list }, !wasComplete);
+      wasComplete = !!(bar && bar.querySelector(".progress.complete"));       // the shimmer plays once, when the bar first fills
+      const done = g.list === "completed";
       fill(playBox, 
         h("div", { class: "meta" }, h("span", {}, "Total played ", h("strong", { id: "play-total", text: dur(total) })),
           h("span", { text: `${sessions.length} session${sessions.length === 1 ? "" : "s"}` })),
-        bar || h("p", { class: "hint", text: "Log a session to start tracking progress." }));
+        h("div", { class: "progress-row" },
+          bar || h("p", { class: "hint", text: "Log a session to start tracking progress." }),
+          h("button", { class: "btn" + (done ? "" : " btn-primary"), type: "button", id: "mark-completed", "data-move": done ? "playing" : "completed",
+            onclick: (ev) => busy(ev.currentTarget, () => moveFromDetail(done ? "playing" : "completed", true)) }, done ? "Reopen" : "Mark completed")));
       sessionList.replaceChildren(...sessions.map((s) => h("li", {},
         h("span", { class: "when", text: s.date ? niceDate(s.date) : "No date" }),
         h("span", { class: "dur", text: dur(s.minutes) }),

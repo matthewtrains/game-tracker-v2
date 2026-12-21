@@ -94,6 +94,9 @@ NAME="$(curl -fsS -X POST "$B/api/backups/run" | json "d['name']")"
 docker exec gt-smoke test -f "/data/backups/${NAME}"
 test "$(curl -fsS "$B/api/backups" | json "d['enabled'] and bool(d['last_ok']) and any(b['name'] == '${NAME}' for b in d['backups'])")" = "True"
 curl -fsS "$B/api/backups/${NAME}" -o "$DATA/../gt-auto.zip" && python3 -c "import zipfile,sys; assert 'gametracker.db' in zipfile.ZipFile(sys.argv[1]).namelist()" "$DATA/../gt-auto.zip"
+test "$(curl -fsS -X POST "$B/api/games/1/move" -H 'Content-Type: application/json' -d '{"list":"completed"}' | json "d['game']['list'], bool(d['game']['completed_at'])")" = "completed True"
+curl -fsS "$B/static/style.css" | grep -q 'progress.complete'
+curl -fsS -X POST "$B/api/games/1/move" -H 'Content-Type: application/json' -d '{"list":"playing"}' >/dev/null
 curl -fsS "$B/api/stats/spending" | json "d['by_format']" >/dev/null
 curl -fsS "$B/api/health/sources" | json "len(d['sources'])" | grep -qx 6
 curl -fsSI "$B/sw.js" | grep -qi '^service-worker-allowed: /'
